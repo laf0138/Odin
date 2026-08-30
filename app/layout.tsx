@@ -16,6 +16,9 @@ export const metadata: Metadata = {
   metadataBase: new URL('https://odin-ballistics-lab.lanefishburn.chatgpt.site'),
   title: 'ODIN Ballistics Lab',
   description: 'A transparent, offline-first exterior ballistics workspace.',
+  manifest: '/manifest.webmanifest',
+  applicationName: 'ODIN Ballistics Lab',
+  appleWebApp: { capable: true, title: 'ODIN', statusBarStyle: 'black-translucent' },
   openGraph: {
     title: 'ODIN Ballistics Lab',
     description: 'Precision, made transparent.',

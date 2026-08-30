@@ -1,0 +1,12 @@
+{
+  "name": "ODIN Ballistics Lab",
+  "short_name": "ODIN",
+  "description": "A transparent, local-first exterior ballistics workspace.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08130f",
+  "theme_color": "#10241f",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

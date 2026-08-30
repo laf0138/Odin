@@ -94,6 +94,7 @@ export default function Home() {
   const storageReady = useRef(false);
   const solution = useMemo(() => calculateBallistics(inputs), [inputs]);
   useEffect(() => { queueMicrotask(() => { try { const stored = localStorage.getItem('odin:sessions'); if (stored) setSessions(JSON.parse(stored)); const savedInputs = localStorage.getItem('odin:inputs'); if (savedInputs) setInputs(JSON.parse(savedInputs)); } catch {} finally { storageReady.current = true; } }); }, []);
+  useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => undefined); }, []);
   useEffect(() => { if (storageReady.current) localStorage.setItem('odin:inputs', JSON.stringify(inputs)); }, [inputs]);
   const persistSessions = (next: Session[]) => { setSessions(next); localStorage.setItem('odin:sessions', JSON.stringify(next)); };
   const saveSession = () => { const next = [{ id: crypto.randomUUID(), createdAt: new Date().toISOString(), inputs, elevation: solution.target.elevationMil, windage: solution.target.windageMil }, ...sessions].slice(0, 30); persistSessions(next); setToast('Session saved on this device'); setTimeout(() => setToast(''), 2400); };
