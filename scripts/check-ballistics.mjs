@@ -1,21 +1,149 @@
 import assert from 'node:assert/strict';
-import { MAX_RANGE_YD, calculateBallistics, defaultInputs } from '../app/lib/ballistics.ts';
+import { MAX_RANGE_YD, calculateBallistics, defaultInputs, speedOfSoundFps, trueMuzzleVelocity } from '../app/lib/ballistics.ts';
 
+let checks = 0;
+const ok = (condition, message) => { assert.ok(condition, message); checks++; };
+const near = (actual, expected, tolerance, message) =>
+  ok(Math.abs(actual - expected) <= tolerance, `${message} — got ${actual.toFixed(3)}, expected ${expected} +/- ${tolerance}`);
+
+/* ------------------------------------------------------------------ *
+ * 1. Invariants
+ * ------------------------------------------------------------------ */
 const baseline = calculateBallistics(defaultInputs);
-const calm = calculateBallistics({ ...defaultInputs, windSpeedMph: 0 });
+const calm = calculateBallistics({ ...defaultInputs, windSpeedMph: 0, twistRateIn: 0, latitudeDeg: 0, azimuthDeg: 0 });
 const longRange = calculateBallistics({ ...defaultInputs, rangeYd: MAX_RANGE_YD });
 const overLimit = calculateBallistics({ ...defaultInputs, rangeYd: MAX_RANGE_YD + 500 });
 const zero = baseline.trajectory.find((point) => point.rangeYd === defaultInputs.zeroRangeYd);
 
-assert.ok(zero, 'zero-range trajectory point should exist');
-assert.ok(Math.abs(zero.pathIn) < 0.1, 'path should cross line of sight at zero range');
-assert.ok(Math.abs(calm.target.windageMil) < 1e-9, 'calm conditions should produce zero windage');
-assert.ok(baseline.trajectory.every((point, index, points) => index === 0 || point.velocityFps <= points[index - 1].velocityFps), 'velocity should decrease monotonically');
-assert.ok(baseline.trajectory.every((point) => Object.values(point).every(Number.isFinite)), 'all trajectory outputs should be finite');
-assert.ok(baseline.target.timeSec > 0 && baseline.target.energyFtLb > 0, 'target state should remain physical');
-assert.equal(longRange.target.rangeYd, MAX_RANGE_YD, '1.1-mile target should be supported');
-assert.equal(longRange.table.at(-1)?.rangeYd, MAX_RANGE_YD, 'range card should include the exact selected limit');
-assert.ok(longRange.table.length >= 20, 'extended range card should contain 100-yard increments');
-assert.equal(overLimit.target.rangeYd, MAX_RANGE_YD, 'requests beyond the revision envelope should be clamped');
+ok(zero, 'zero-range trajectory point should exist');
+ok(Math.abs(zero.pathIn) < 0.1, 'path should cross line of sight at zero range');
+ok(Math.abs(calm.target.windageMil) < 1e-9, 'calm conditions with no twist or latitude should produce zero windage');
+ok(baseline.trajectory.every((p, i, all) => i === 0 || p.velocityFps <= all[i - 1].velocityFps), 'velocity should decrease monotonically');
+ok(baseline.trajectory.every((p) => Object.values(p).every(Number.isFinite)), 'all trajectory outputs should be finite');
+ok(baseline.target.timeSec > 0 && baseline.target.energyFtLb > 0, 'target state should remain physical');
+assert.equal(longRange.target.rangeYd, MAX_RANGE_YD, '1.1-mile target should be supported'); checks++;
+assert.equal(longRange.table.at(-1)?.rangeYd, MAX_RANGE_YD, 'range card should include the exact selected limit'); checks++;
+ok(longRange.table.length >= 20, 'extended range card should contain 100-yard increments');
+assert.equal(overLimit.target.rangeYd, MAX_RANGE_YD, 'requests beyond the revision envelope should be clamped'); checks++;
 
-console.log('Ballistics invariants passed.');
+/* ------------------------------------------------------------------ *
+ * 2. Accuracy against published factory ballistics
+ *
+ * Hornady 6.5 Creedmoor 140 gr ELD Match, G7 BC 0.326, 2,710 fps, ICAO sea level,
+ * 100 yd zero, 1.5 in sight height. Tolerances are 2% on velocity and 5% on drop:
+ * tight enough to catch a wrong drag model, loose enough to absorb the difference
+ * between a G7-referenced solution and the manufacturer's own bullet-specific one.
+ * ------------------------------------------------------------------ */
+const seaLevel = {
+  ...defaultInputs,
+  muzzleVelocityFps: 2710, ballisticCoefficient: 0.326, bulletWeightGr: 140,
+  bulletDiameterIn: 0.264, bulletLengthIn: 1.35, twistRateIn: 8,
+  zeroRangeYd: 100, sightHeightIn: 1.5, inclineDeg: 0,
+  temperatureF: 59, stationPressureInHg: 29.92, pressureIsStation: true, humidityPct: 0, altitudeFt: 0,
+  windSpeedMph: 0, latitudeDeg: 0, azimuthDeg: 0,
+};
+const at = (rangeYd, patch = {}) => calculateBallistics({ ...seaLevel, ...patch, rangeYd }).target;
+
+near(at(500).velocityFps, 2028, 2028 * 0.02, '6.5 CM velocity at 500 yd');
+near(at(1000).velocityFps, 1497, 1497 * 0.02, '6.5 CM velocity at 1000 yd');
+near(at(1000).pathIn, -308.5, 308.5 * 0.05, '6.5 CM drop at 1000 yd');
+near(at(1000).timeSec, 1.42, 0.12, '6.5 CM time of flight at 1000 yd');
+
+// Air density is the dominant environmental term: thin air must flatten the trajectory.
+const thin = calculateBallistics({ ...seaLevel, rangeYd: 1000, altitudeFt: 6240, stationPressureInHg: 24.12 });
+ok(thin.target.elevationMil < at(1000).elevationMil - 0.5, 'high altitude should require materially less elevation');
+near(thin.densityRatio, 0.80, 0.03, 'density ratio at 6,240 ft / 61 F');
+
+// Speed of sound is a function of temperature only.
+near(speedOfSoundFps(59), 1116.4, 1.0, 'Mach 1 at 59 F');
+near(speedOfSoundFps(0), 1051.0, 2.0, 'Mach 1 at 0 F');
+
+/* ------------------------------------------------------------------ *
+ * 3. Sign conventions. Every figure is a scope correction:
+ *    +elevation = come up, +windage = come right.
+ * ------------------------------------------------------------------ */
+const windOnly = (clock) => calculateBallistics({ ...seaLevel, rangeYd: 1000, windSpeedMph: 10, windClock: clock, twistRateIn: 0 }).target.windageMil;
+ok(windOnly(3) > 0, 'a wind FROM 3 o’clock pushes the bullet left, so the correction is right');
+ok(windOnly(9) < 0, 'a wind FROM 9 o’clock requires a left correction');
+near(windOnly(12), 0, 1e-9, 'a pure headwind produces no windage correction');
+near(windOnly(3) + windOnly(9), 0, 1e-9, 'opposing winds should cancel exactly');
+
+const spin = (twist) => calculateBallistics({ ...seaLevel, rangeYd: 1000, twistRateIn: twist }).target.spinDriftMil;
+ok(spin(8) < 0, 'right-hand twist drifts the bullet right, so the correction is left');
+ok(spin(-8) > 0, 'left-hand twist reverses spin drift');
+near(spin(8) + spin(-8), 0, 1e-9, 'spin drift should be symmetric in twist direction');
+
+const coriolisH = (lat) => calculateBallistics({ ...seaLevel, rangeYd: 1000, latitudeDeg: lat }).target.coriolisHorizontalMil;
+ok(coriolisH(45) < 0, 'northern latitudes deflect the bullet right');
+ok(coriolisH(-45) > 0, 'southern latitudes deflect the bullet left');
+near(coriolisH(0), 0, 1e-12, 'no horizontal Coriolis on the equator');
+
+const coriolisV = (az) => calculateBallistics({ ...seaLevel, rangeYd: 1000, latitudeDeg: 45, azimuthDeg: az }).target.coriolisVerticalMil;
+ok(coriolisV(90) < 0, 'firing east lifts the bullet, so the correction is down');
+ok(coriolisV(270) > 0, 'firing west drops the bullet');
+near(coriolisV(0), 0, 1e-12, 'firing north produces no vertical Coriolis');
+
+// Components must sum to the reported totals.
+const composed = calculateBallistics({ ...seaLevel, rangeYd: 1200, windSpeedMph: 12, windClock: 4.5, latitudeDeg: 42, azimuthDeg: 75 }).target;
+near(composed.windMil + composed.spinDriftMil + composed.coriolisHorizontalMil, composed.windageMil, 1e-9, 'windage components should sum to the total');
+
+/* ------------------------------------------------------------------ *
+ * 4. Incline (improved rifleman's rule) and magnitudes
+ * ------------------------------------------------------------------ */
+const level = calculateBallistics({ ...seaLevel, rangeYd: 800, inclineDeg: 0 }).target.elevationMil;
+const up30 = calculateBallistics({ ...seaLevel, rangeYd: 800, inclineDeg: 30 }).target.elevationMil;
+const down30 = calculateBallistics({ ...seaLevel, rangeYd: 800, inclineDeg: -30 }).target.elevationMil;
+ok(up30 < level, 'an uphill shot needs less elevation');
+near(up30, down30, 1e-9, 'the rule is symmetric in the sign of the incline');
+ok(up30 > level * 0.8, 'incline compensation should scale with cosine, not collapse');
+
+const drift1000 = Math.abs(calculateBallistics({ ...seaLevel, rangeYd: 1000, twistRateIn: 8 }).target.spinDriftMil) * 36;
+ok(drift1000 > 4 && drift1000 < 14, `spin drift at 1000 yd should be a few inches, got ${drift1000.toFixed(1)}`);
+
+/* ------------------------------------------------------------------ *
+ * 5. Altitude drives the model when the pressure reading is sea-level corrected
+ * ------------------------------------------------------------------ */
+const asStation = calculateBallistics({ ...seaLevel, rangeYd: 1000, altitudeFt: 6240, stationPressureInHg: 29.92, pressureIsStation: true });
+const asCorrected = calculateBallistics({ ...seaLevel, rangeYd: 1000, altitudeFt: 6240, stationPressureInHg: 29.92, pressureIsStation: false });
+ok(asCorrected.stationPressureInHg < asStation.stationPressureInHg - 4, 'sea-level pressure should be reduced to station pressure');
+ok(asCorrected.target.elevationMil < asStation.target.elevationMil - 0.3, 'altitude must change the solution when pressure is corrected');
+near(asCorrected.stationPressureInHg, 23.76, 0.3, 'station pressure derived at 6,240 ft');
+
+/* ------------------------------------------------------------------ *
+ * 6. Truing round-trip
+ * ------------------------------------------------------------------ */
+const observed = calculateBallistics({ ...seaLevel, muzzleVelocityFps: 2645, rangeYd: 800 }).target.elevationMil;
+const solved = trueMuzzleVelocity({ ...seaLevel, muzzleVelocityFps: 2900 }, 800, observed);
+ok(solved !== null, 'truing should find a velocity');
+near(solved, 2645, 5, 'truing should recover the velocity that produced the observation');
+assert.equal(trueMuzzleVelocity(seaLevel, 800, -5), null, 'an observation no velocity can produce should return null'); checks++;
+
+/* ------------------------------------------------------------------ *
+ * 7. Hostile inputs must never yield NaN
+ * ------------------------------------------------------------------ */
+const hostile = [
+  ['zero muzzle velocity', { muzzleVelocityFps: 0 }],
+  ['NaN muzzle velocity', { muzzleVelocityFps: NaN }],
+  ['zero range zero', { zeroRangeYd: 0 }],
+  ['zero BC', { ballisticCoefficient: 0 }],
+  ['absolute zero', { temperatureF: -500 }],
+  ['zero twist', { twistRateIn: 0 }],
+  ['zero diameter', { bulletDiameterIn: 0 }],
+  ['negative range', { rangeYd: -100 }],
+  ['every field NaN', Object.fromEntries(Object.keys(defaultInputs).filter((k) => k !== 'pressureIsStation').map((k) => [k, NaN]))],
+];
+for (const [name, patch] of hostile) {
+  const s = calculateBallistics({ ...defaultInputs, ...patch });
+  ok(s.trajectory.every((p) => Object.values(p).every(Number.isFinite)), `${name}: trajectory stays finite`);
+  ok([s.densityRatio, s.maxOrdinateFt, s.confidence, s.stabilityFactor, s.stationPressureInHg].every(Number.isFinite), `${name}: solution scalars stay finite`);
+}
+
+/* ------------------------------------------------------------------ *
+ * 8. Budget
+ * ------------------------------------------------------------------ */
+const started = performance.now();
+for (let i = 0; i < 50; i++) calculateBallistics({ ...defaultInputs, rangeYd: MAX_RANGE_YD, windSpeedMph: i % 20 });
+const perSolution = (performance.now() - started) / 50;
+ok(perSolution < 8, `a full 1.1-mile solution should stay interactive, took ${perSolution.toFixed(2)} ms`);
+
+console.log(`Ballistics checks passed (${checks} assertions, ${perSolution.toFixed(2)} ms per full-range solution).`);
