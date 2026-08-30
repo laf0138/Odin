@@ -2,8 +2,6 @@
 # Double-click to publish ODIN to your own Tailscale network, so the iPhone can install it.
 # Nothing here is reachable from the public internet: only devices signed into your tailnet.
 
-# Find the project rather than assuming this file sits in it, since a copy of this script on
-# the Desktop or the Dock would otherwise act on whatever directory it landed in.
 ODIN_PROJECT=""
 for candidate in "${0:A:h}" "$HOME/Documents/Odin/app"; do
   if [ -f "$candidate/package.json" ] && grep -q '"check:ballistics"' "$candidate/package.json" 2>/dev/null; then
@@ -48,22 +46,40 @@ if ! "$TS" status >/dev/null 2>&1; then
   echo; echo "Press any key to close."; read -k 1; exit 1
 fi
 
+# Build if source is newer than the last build.
 if [ ! -f dist/server/BUILD_ID ] || [ -n "$(find app public package.json -type f -newer dist/server/BUILD_ID 2>/dev/null | head -1)" ]; then
   echo "Building the current code..."
   npm run build || { echo; echo "Build failed. Press any key to close."; read -k 1; exit 1; }
   echo
+  # Restart the background service so it picks up the new build.
+  launchctl kickstart -k "gui/$(id -u)/com.odin.ballistics" >/dev/null 2>&1 || true
 fi
 
-echo "Starting the server on port 3000..."
-npm run start >/tmp/odin-server.log 2>&1 &
-SERVER_PID=$!
-cleanup() { echo; echo "Stopping..."; "$TS" serve --https=443 off >/dev/null 2>&1; kill $SERVER_PID 2>/dev/null; exit 0; }
-trap cleanup INT TERM
+# If the background service is already serving port 3000, use it.
+# Otherwise start a foreground server and keep this window open.
+SERVICE_RUNNING=false
+if curl -s -o /dev/null -m 2 http://localhost:3000/; then
+  SERVICE_RUNNING=true
+fi
 
-for i in $(seq 1 40); do
-  curl -s -o /dev/null http://localhost:3000/ && break
-  sleep 1
-done
+SERVER_PID=""
+if [ "$SERVICE_RUNNING" = false ]; then
+  echo "Starting the server on port 3000..."
+  npm run start >/tmp/odin-server.log 2>&1 &
+  SERVER_PID=$!
+  for i in $(seq 1 40); do
+    curl -s -o /dev/null http://localhost:3000/ && break
+    sleep 1
+  done
+fi
+
+cleanup() {
+  echo; echo "Stopping..."
+  "$TS" serve --https=443 off >/dev/null 2>&1
+  [ -n "$SERVER_PID" ] && kill $SERVER_PID 2>/dev/null
+  exit 0
+}
+trap cleanup INT TERM
 
 echo "Publishing to your tailnet..."
 "$TS" serve --bg --https=443 http://localhost:3000 >/dev/null 2>&1
@@ -89,10 +105,12 @@ else
 fi
 echo "--------------------------------------------------------------"
 echo
-echo "  After it is installed the app works with no signal at all."
-echo "  To pick up improvements, open it while this window is running."
-echo
-echo "  Leave this window open while you use it. Control-C to stop."
-echo
-
-wait $SERVER_PID
+if [ "$SERVICE_RUNNING" = true ]; then
+  echo "  The background service is running — this window can be closed."
+  echo "  The iPhone will stay connected as long as the iMac is on."
+else
+  echo "  Leave this window open while you use it on the iPhone."
+  echo "  Control-C to stop."
+  echo
+  wait $SERVER_PID
+fi

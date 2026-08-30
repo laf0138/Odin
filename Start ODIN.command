@@ -1,11 +1,8 @@
 #!/bin/zsh
 # Double-click this file in Finder to launch ODIN Ballistics Lab.
-# It builds only when the source is newer than the last build, then serves the app
-# and opens it in your browser. Close the Terminal window to stop the server.
+# If the background service is running it just opens the browser.
+# Otherwise it builds (if needed) and starts the server for you.
 
-# Find the project rather than assuming this file sits in it, since a copy of this script on
-# the Desktop or the Dock would otherwise try to build whatever directory it landed in.
-# ${0:A:h} is the real directory of this file with symlinks resolved.
 ODIN_PROJECT=""
 for candidate in "${0:A:h}" "$HOME/Documents/Odin/app"; do
   if [ -f "$candidate/package.json" ] && grep -q '"check:ballistics"' "$candidate/package.json" 2>/dev/null; then
@@ -31,6 +28,14 @@ echo "ODIN Ballistics Lab"
 echo "-------------------"
 echo "$ODIN_PROJECT"
 echo
+
+# If the background service already has port 3000, just open the browser.
+if curl -s -o /dev/null -m 1 http://localhost:3000/; then
+  echo "Server is already running (background service)."
+  echo "Opening http://localhost:3000"
+  open http://localhost:3000
+  exit 0
+fi
 
 if [ ! -d node_modules ]; then
   echo "First run: installing dependencies (a few minutes)..."
