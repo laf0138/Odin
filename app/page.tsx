@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BallisticInputs, BallisticSolution, MAX_RANGE_YD, calculateBallistics, defaultInputs, trueMuzzleVelocity } from './lib/ballistics';
 import { Bullet, bulletDisplayName, bulletKey, bulletLabel, manufacturersOf, matchesCaliber, mergeBullets, parseBullets } from './lib/bullets';
+import { SensorReading, clockFromBearing, detectWindShear, parseSensorPayload, trimSamples } from './lib/sensors';
 
 type View = 'solver' | 'profiles' | 'sessions';
 type ReticleMode = 'hold' | 'dial';
@@ -208,6 +209,69 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
   return <canvas ref={ref} className="reticle-canvas" aria-label="Simulated scope reticle showing calculated target placement"/>;
 }
 
+function SensorLink({ inputs, onApply }: { inputs: BallisticInputs; onApply: (reading: SensorReading) => void }) {
+  const [endpoint, setEndpoint] = useState('/sensors.json');
+  const [intervalSec, setIntervalSec] = useState(2);
+  const [live, setLive] = useState(false);
+  const [autoApply, setAutoApply] = useState(true);
+  const [samples, setSamples] = useState<SensorReading[]>([]);
+  const [status, setStatus] = useState('');
+  const [paste, setPaste] = useState('');
+  const applyRef = useRef(onApply);
+  const autoRef = useRef(autoApply);
+  useEffect(() => { applyRef.current = onApply; autoRef.current = autoApply; });
+
+  const accept = (reading: SensorReading | null, source: string) => {
+    if (!reading) { setStatus(`${source}: no usable readings in that payload`); return false; }
+    setSamples((current) => trimSamples([...current, reading]));
+    if (autoRef.current) applyRef.current(reading);
+    setStatus(`${source}: ${new Date(reading.atSec * 1000).toLocaleTimeString()}`);
+    return true;
+  };
+
+  useEffect(() => {
+    if (!live) return;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const response = await fetch(endpoint, { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const reading = parseSensorPayload(await response.json());
+        if (!stopped) accept(reading, 'Live');
+      } catch (error) {
+        if (!stopped) setStatus(`Link down: ${error instanceof Error ? error.message : 'unreachable'}. An https page cannot read an http probe; serve both from the same origin.`);
+      }
+    };
+    poll();
+    const handle = setInterval(poll, Math.max(1, intervalSec) * 1000);
+    return () => { stopped = true; clearInterval(handle); };
+  }, [live, endpoint, intervalSec]);
+
+  const latest = samples[samples.length - 1];
+  const shear = detectWindShear(samples);
+  return <section className="panel">
+    <div className="panel-label">SENSOR LINK <span className={live ? 'verified' : 'fresh'}>{live ? `LIVE · ${samples.length}` : 'OFFLINE'}</span></div>
+    {shear.shear && <div className="warning-panel" role="alert" style={{marginBottom:12}}><b>Wind shear</b><span>{fmt(shear.dropMph, 0)} mph collapse off a {fmt(shear.baselineMph, 0)} mph baseline with a {fmt(shear.pivotDeg, 0)}&deg; pivot in {fmt(shear.spanSec, 1)} s. Front boundary or microburst; hold your shot.</span></div>}
+    <div className="setting-pair">
+      <label className="number-field"><span>Endpoint</span><span className="number-control"><input aria-label="Sensor endpoint URL" value={endpoint} onChange={(event) => setEndpoint(event.target.value)}/></span></label>
+      <NumberInput label="Poll every" value={intervalSec} unit="sec" min={1} max={60} onChange={setIntervalSec}/>
+    </div>
+    <div className="setting-pair" style={{marginTop:10}}>
+      <button className={live ? 'secondary danger' : 'primary'} onClick={() => setLive(!live)}>{live ? 'Stop' : 'Connect'}</button>
+      <button className="secondary" onClick={() => setAutoApply(!autoApply)}>{autoApply ? 'Auto-apply: on' : 'Auto-apply: off'}</button>
+    </div>
+    <p className="density-note">{latest
+      ? `${latest.windMph !== undefined ? `${fmt(latest.windMph, 1)} mph` : 'no wind'}${latest.gustMph !== undefined ? ` (gust ${fmt(latest.gustMph, 1)})` : ''}${latest.windFromDeg !== undefined ? ` from ${fmt(latest.windFromDeg, 0)}°` : ''}${latest.temperatureF !== undefined ? ` · ${fmt(latest.temperatureF, 1)}°F` : ''}${latest.pressureInHg !== undefined ? ` · ${fmt(latest.pressureInHg, 2)} inHg` : ''}${latest.powderTempF !== undefined ? ` · powder ${fmt(latest.powderTempF, 1)}°F` : ''}`
+      : 'No reading yet. The probe should serve JSON with wind, air and ammo blocks; mph, m/s, knots, °C and hPa are all understood.'}</p>
+    {status && <p className="density-note">{status}</p>}
+    <details className="reticle-settings"><summary>Paste a reading</summary>
+      <textarea aria-label="Paste sensor JSON" className="sensor-paste" rows={4} value={paste} placeholder={'{"wind":{"speedMph":8.4,"fromDeg":275},"ammo":{"temperatureF":68}}'} onChange={(event) => setPaste(event.target.value)}/>
+      <button className="secondary" style={{width:'100%'}} onClick={() => { try { if (accept(parseSensorPayload(JSON.parse(paste)), 'Pasted')) setPaste(''); } catch { setStatus('Pasted: not valid JSON'); } }}>Read pasted JSON</button>
+      <p className="density-note">Works with no probe at all: copy a reading off any meter&rsquo;s own app. Direction is a compass bearing the wind blows FROM; it is converted to a clock position using your {inputs.azimuthDeg}&deg; azimuth.</p>
+    </details>
+  </section>;
+}
+
 function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExport }: { inputs: BallisticInputs; bullets: Bullet[]; onPick: (bullet: Bullet) => void; onSaveCustom: (manufacturer: string, model: string) => void; onImport: (file: File) => void; onExport: () => void }) {
   const [onlyMyCaliber, setOnlyMyCaliber] = useState(true);
   const [maker, setMaker] = useState('');
@@ -254,7 +318,7 @@ function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExpor
   </section>;
 }
 
-function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps }: { inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker> }) {
+function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, applySensorReading }: { inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; applySensorReading: (reading: SensorReading) => void }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const [reticleMode, setReticleMode] = useState<ReticleMode>('hold');
   const [targetStyle, setTargetStyle] = useState<TargetStyle>('steel');
@@ -306,6 +370,7 @@ function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId, bull
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className="fresh">MANUAL</span></div><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p></section>
         <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div><p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
         <section className="panel"><div className="panel-label">WIND</div><div className="wind-editor"><div className="wind-arrow" style={{transform:`rotate(${inputs.windClock * 30 + 90}deg)`}} title={`Wind from ${inputs.windClock} o’clock`}>→</div><NumberInput label="Speed" value={inputs.windSpeedMph} unit="mph" min={0} max={100} onChange={(v) => set('windSpeedMph', v)}/></div><p className="density-note">Clock position is where the wind comes FROM. The arrow shows where it pushes.</p></section>
+        <SensorLink inputs={inputs} onApply={applySensorReading}/>
         <BulletPicker {...bulletProps}/>
         <section className="panel"><div className="panel-label">POWDER <span className="fresh">{fmt(solution.muzzleVelocityFps)} FPS</span></div>
           <div className="setting-row"><span>Propellant temp</span><div className="mini-buttons"><button className={inputs.powderTempTracksAir ? 'selected' : ''} onClick={() => setFlag('powderTempTracksAir', true)}>Track air</button><button className={!inputs.powderTempTracksAir ? 'selected' : ''} onClick={() => setFlag('powderTempTracksAir', false)}>Measured</button></div></div>
@@ -470,6 +535,18 @@ export default function Home() {
       .catch(() => flash('Could not read that file as JSON'));
   };
   const exportBullets = () => downloadBlob(new Blob([JSON.stringify({ schemaVersion: 1, updated: new Date().toISOString().slice(0, 10), note: 'Exported from ODIN Ballistics Lab.', bullets }, null, 2)], { type: 'application/json' }), 'odin-bullets.json');
+  const applySensorReading = (reading: SensorReading) => setInputs((current) => {
+    const next = { ...current };
+    if (reading.windMph !== undefined) next.windSpeedMph = Math.round(reading.windMph * 10) / 10;
+    // A compass bearing is only a clock position once you know which way the rifle points.
+    if (reading.windFromDeg !== undefined) next.windClock = clockFromBearing(reading.windFromDeg, current.azimuthDeg);
+    if (reading.temperatureF !== undefined) next.temperatureF = Math.round(reading.temperatureF * 10) / 10;
+    if (reading.pressureInHg !== undefined) next.pressureIsStation = true;
+    if (reading.pressureInHg !== undefined) next.stationPressureInHg = Math.round(reading.pressureInHg * 100) / 100;
+    if (reading.humidityPct !== undefined) next.humidityPct = Math.round(reading.humidityPct);
+    if (reading.powderTempF !== undefined) { next.powderTempF = Math.round(reading.powderTempF * 10) / 10; next.powderTempTracksAir = false; }
+    return next;
+  });
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
@@ -483,7 +560,7 @@ export default function Home() {
   };
   return <main className="app-shell">
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><span className="brand-mark">O</span><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
-    {view === 'solver' && <Solver inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }}/>}
+    {view === 'solver' && <Solver inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} applySensorReading={applySensorReading}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine v0.1 · Local-first preview</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>{toast && <div className="toast" role="status">✓ {toast}</div>}

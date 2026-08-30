@@ -1,0 +1,6 @@
+{
+  "at": "2026-08-30T14:03:11Z",
+  "wind": { "speedMph": 8.4, "gustMph": 14.1, "fromDeg": 275 },
+  "air": { "temperatureF": 46.2, "pressureInHg": 24.08, "humidityPct": 31 },
+  "ammo": { "temperatureF": 68.5 }
+}
