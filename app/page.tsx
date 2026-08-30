@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BallisticInputs, BallisticSolution, MAX_RANGE_YD, calculateBallistics, defaultInputs, trueMuzzleVelocity } from './lib/ballistics';
+import { Bullet, bulletDisplayName, bulletKey, bulletLabel, manufacturersOf, matchesCaliber, mergeBullets, parseBullets } from './lib/bullets';
 
 type View = 'solver' | 'profiles' | 'sessions';
 type ReticleMode = 'hold' | 'dial';
@@ -15,7 +16,7 @@ type Session = { id: string; createdAt: string; inputs: BallisticInputs; opticId
  * firing point. Environment, wind, target range and turret state are deliberately excluded so
  * loading a profile mid-string never discards the conditions you just measured.
  */
-const PROFILE_FIELDS = ['profileName', 'muzzleVelocityFps', 'ballisticCoefficient', 'bulletWeightGr', 'bulletDiameterIn', 'bulletLengthIn', 'twistRateIn', 'sightHeightIn', 'zeroRangeYd'] as const;
+const PROFILE_FIELDS = ['profileName', 'bulletName', 'muzzleVelocityFps', 'ballisticCoefficient', 'bulletWeightGr', 'bulletDiameterIn', 'bulletLengthIn', 'twistRateIn', 'sightHeightIn', 'zeroRangeYd'] as const;
 type ProfilePatch = Pick<BallisticInputs, typeof PROFILE_FIELDS[number]>;
 type Profile = { id: string; builtIn: boolean; patch: ProfilePatch };
 
@@ -28,9 +29,9 @@ const profilePatchFrom = (inputs: BallisticInputs, name: string): ProfilePatch =
 const profileDetail = (patch: ProfilePatch) => `${patch.bulletWeightGr} gr · G7 ${patch.ballisticCoefficient} · ${patch.muzzleVelocityFps.toLocaleString('en-US')} fps · 1:${Math.abs(patch.twistRateIn)}`;
 
 const BUILTIN_PROFILES: Profile[] = [
-  { id: 'builtin-atlas', builtIn: true, patch: { profileName: 'Atlas / 6.5 CM', muzzleVelocityFps: 2720, ballisticCoefficient: .326, bulletWeightGr: 140, bulletDiameterIn: .264, bulletLengthIn: 1.35, twistRateIn: 8, sightHeightIn: 2.1, zeroRangeYd: 100 } },
-  { id: 'builtin-ridge', builtIn: true, patch: { profileName: 'Ridge / .308', muzzleVelocityFps: 2600, ballisticCoefficient: .243, bulletWeightGr: 175, bulletDiameterIn: .308, bulletLengthIn: 1.24, twistRateIn: 10, sightHeightIn: 1.9, zeroRangeYd: 100 } },
-  { id: 'builtin-valkyrie', builtIn: true, patch: { profileName: 'Valkyrie / .300 PRC', muzzleVelocityFps: 2850, ballisticCoefficient: .391, bulletWeightGr: 225, bulletDiameterIn: .308, bulletLengthIn: 1.60, twistRateIn: 9, sightHeightIn: 2.2, zeroRangeYd: 100 } },
+  { id: 'builtin-atlas', builtIn: true, patch: { profileName: 'Atlas / 6.5 CM', bulletName: 'Hornady 140 gr ELD Match', muzzleVelocityFps: 2720, ballisticCoefficient: .326, bulletWeightGr: 140, bulletDiameterIn: .264, bulletLengthIn: 1.35, twistRateIn: 8, sightHeightIn: 2.1, zeroRangeYd: 100 } },
+  { id: 'builtin-ridge', builtIn: true, patch: { profileName: 'Ridge / .308', bulletName: 'Sierra 175 gr MatchKing', muzzleVelocityFps: 2600, ballisticCoefficient: .243, bulletWeightGr: 175, bulletDiameterIn: .308, bulletLengthIn: 1.24, twistRateIn: 10, sightHeightIn: 1.9, zeroRangeYd: 100 } },
+  { id: 'builtin-valkyrie', builtIn: true, patch: { profileName: 'Valkyrie / .300 PRC', bulletName: 'Hornady 225 gr ELD Match', muzzleVelocityFps: 2850, ballisticCoefficient: .391, bulletWeightGr: 225, bulletDiameterIn: .308, bulletLengthIn: 1.60, twistRateIn: 9, sightHeightIn: 2.2, zeroRangeYd: 100 } },
 ];
 
 const OPTIC_PRESETS: OpticPreset[] = [
@@ -201,7 +202,53 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
   return <canvas ref={ref} className="reticle-canvas" aria-label="Simulated scope reticle showing calculated target placement"/>;
 }
 
-function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId }: { inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void }) {
+function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExport }: { inputs: BallisticInputs; bullets: Bullet[]; onPick: (bullet: Bullet) => void; onSaveCustom: (manufacturer: string, model: string) => void; onImport: (file: File) => void; onExport: () => void }) {
+  const [onlyMyCaliber, setOnlyMyCaliber] = useState(true);
+  const [maker, setMaker] = useState('');
+  const [customMaker, setCustomMaker] = useState('');
+  const [customModel, setCustomModel] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const inCaliber = onlyMyCaliber ? bullets.filter((bullet) => matchesCaliber(bullet, inputs.bulletDiameterIn)) : bullets;
+  const makers = manufacturersOf(inCaliber);
+  const activeMaker = makers.includes(maker) ? maker : (makers[0] ?? '');
+  const choices = inCaliber.filter((bullet) => bullet.manufacturer === activeMaker);
+  const selected = bullets.find((bullet) => bulletDisplayName(bullet) === inputs.bulletName);
+
+  return <section className="panel">
+    <div className="panel-label">BULLET LIBRARY <span className="fresh">{bullets.length} LOADED</span></div>
+    <label className="optic-select"><span>MANUFACTURER</span>
+      <select value={activeMaker} onChange={(event) => setMaker(event.target.value)} disabled={!makers.length}>
+        {makers.length ? makers.map((name) => <option key={name} value={name}>{name}</option>) : <option>No bullets for this bore</option>}
+      </select>
+    </label>
+    <label className="optic-select"><span>BULLET</span>
+      <select value={choices.some((bullet) => bulletDisplayName(bullet) === inputs.bulletName) ? inputs.bulletName : ''} onChange={(event) => { const next = choices.find((bullet) => bulletDisplayName(bullet) === event.target.value); if (next) onPick(next); }} disabled={!choices.length}>
+        <option value="">Select a bullet…</option>
+        {choices.map((bullet) => <option key={bulletKey(bullet)} value={bulletDisplayName(bullet)}>{bulletLabel(bullet)}{bullet.custom ? ' · custom' : ''} — G7 {bullet.bcG7}</option>)}
+      </select>
+    </label>
+    <div className="setting-row"><span>Match my bore ({inputs.bulletDiameterIn} in)</span><div className="mini-buttons"><button className={onlyMyCaliber ? 'selected' : ''} onClick={() => setOnlyMyCaliber(true)}>On</button><button className={!onlyMyCaliber ? 'selected' : ''} onClick={() => setOnlyMyCaliber(false)}>All</button></div></div>
+    <p className="density-note">{selected
+      ? `${inputs.bulletName} · G7 ${selected.bcG7}${selected.bcG1 ? ` · G1 ${selected.bcG1}` : ''} · ${selected.lengthIn.toFixed(3)} in · source: ${selected.source}. Confirm the BC against the current manufacturer datasheet before match use.`
+      : 'No catalogue bullet selected; the projectile fields below are whatever you typed.'}</p>
+    <details className="reticle-settings"><summary>Manage library</summary>
+      <div className="setting-pair" style={{marginTop:12}}>
+        <label className="number-field"><span>Manufacturer</span><span className="number-control"><input aria-label="Custom bullet manufacturer" value={customMaker} placeholder="e.g. Bart's" onChange={(event) => setCustomMaker(event.target.value)}/></span></label>
+        <label className="number-field"><span>Model</span><span className="number-control"><input aria-label="Custom bullet model" value={customModel} placeholder="e.g. Ultra" onChange={(event) => setCustomModel(event.target.value)}/></span></label>
+      </div>
+      <button className="secondary" style={{marginTop:12,width:'100%'}} disabled={!customMaker.trim() || !customModel.trim()} onClick={() => { onSaveCustom(customMaker.trim(), customModel.trim()); setCustomMaker(''); setCustomModel(''); }}>Add current projectile as a bullet</button>
+      <div className="setting-pair" style={{marginTop:10}}>
+        <button className="secondary" onClick={() => fileRef.current?.click()}>Import JSON…</button>
+        <button className="secondary" onClick={onExport}>Export JSON</button>
+      </div>
+      <input ref={fileRef} type="file" accept="application/json,.json" style={{display:'none'}} onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.target.value = ''; }}/>
+      <p className="density-note">Import replaces your custom list; the shipped catalogue stays. Export writes everything currently loaded.</p>
+    </details>
+  </section>;
+}
+
+function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps }: { inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker> }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const [reticleMode, setReticleMode] = useState<ReticleMode>('hold');
   const [targetStyle, setTargetStyle] = useState<TargetStyle>('steel');
@@ -249,6 +296,7 @@ function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId }: { 
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className="fresh">MANUAL</span></div><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p></section>
         <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div><p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
         <section className="panel"><div className="panel-label">WIND</div><div className="wind-editor"><div className="wind-arrow" style={{transform:`rotate(${inputs.windClock * 30 + 90}deg)`}} title={`Wind from ${inputs.windClock} o’clock`}>→</div><NumberInput label="Speed" value={inputs.windSpeedMph} unit="mph" min={0} max={100} onChange={(v) => set('windSpeedMph', v)}/></div><p className="density-note">Clock position is where the wind comes FROM. The arrow shows where it pushes.</p></section>
+        <BulletPicker {...bulletProps}/>
         <section className="panel"><div className="panel-label">PROJECTILE &amp; OPTIC</div><div className="field-grid environment-fields"><NumberInput label="Muzzle velocity" value={inputs.muzzleVelocityFps} unit="fps" min={300} max={5000} onChange={(v) => set('muzzleVelocityFps', v)}/><NumberInput label="G7 BC" value={inputs.ballisticCoefficient} unit="G7" step={0.001} min={0.05} max={1.5} onChange={(v) => set('ballisticCoefficient', v)}/><NumberInput label="Bullet weight" value={inputs.bulletWeightGr} unit="gr" min={10} max={1000} onChange={(v) => set('bulletWeightGr', v)}/><NumberInput label="Ballistic zero" value={inputs.zeroRangeYd} unit="yd" min={25} max={MAX_RANGE_YD} onChange={(v) => set('zeroRangeYd', v)}/><NumberInput label="Turret set for" value={currentDialRangeYd} unit="yd" min={0} max={MAX_RANGE_YD} onChange={(v) => set('currentDialRangeYd', v)}/><NumberInput label="Sight height" value={inputs.sightHeightIn} unit="in" step={0.05} min={0} max={12} onChange={(v) => set('sightHeightIn', v)}/></div><div className="field-grid environment-fields"><NumberInput label="Bullet diameter" value={inputs.bulletDiameterIn} unit="in" step={0.001} min={0.1} max={1} onChange={(v) => set('bulletDiameterIn', v)}/><NumberInput label="Bullet length" value={inputs.bulletLengthIn} unit="in" step={0.01} min={0.2} max={6} onChange={(v) => set('bulletLengthIn', v)}/><NumberInput label="Twist rate" value={inputs.twistRateIn} unit="in/turn" step={0.5} min={-40} max={40} onChange={(v) => set('twistRateIn', v)}/></div><p className="density-note">Ballistic zero defines the trajectory. Turret set-for changes the additional correction shown in the reticle. Twist drives spin drift; use a negative value for a left-hand barrel. Sg {fmt(solution.stabilityFactor, 2)}.</p></section>
         <section className="panel"><div className="panel-label">VELOCITY TRUING</div><div className="field-grid"><NumberInput label="Observed at" value={truingRangeYd} unit="yd" min={100} max={MAX_RANGE_YD} onChange={setTruingRangeYd}/><NumberInput label="Actual correction" value={truingObservedMil} unit="MIL" step={0.1} min={0} max={60} onChange={setTruingObservedMil}/></div><button className="secondary" onClick={runTruing} style={{marginTop:14,width:'100%'}}>Solve muzzle velocity</button>{truingResult && <p className="density-note">{truingResult}</p>}</section>
       </aside>
@@ -326,6 +374,8 @@ export default function Home() {
   const [opticId, setOpticId] = useState(OPTIC_PRESETS[0].id);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [userProfiles, setUserProfiles] = useState<Profile[]>([]);
+  const [catalogue, setCatalogue] = useState<Bullet[]>([]);
+  const [customBullets, setCustomBullets] = useState<Bullet[]>([]);
   const [toast, setToast] = useState('');
   const storageReady = useRef(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -339,6 +389,8 @@ export default function Home() {
       if (savedInputs) setInputs({ ...defaultInputs, ...JSON.parse(savedInputs) });
       const savedOptic = localStorage.getItem('odin:optic');
       if (savedOptic && OPTIC_PRESETS.some((preset) => preset.id === savedOptic)) setOpticId(savedOptic);
+      const savedBullets = localStorage.getItem('odin:bullets');
+      if (savedBullets) setCustomBullets(parseBullets(JSON.parse(savedBullets)).map((bullet) => ({ ...bullet, custom: true })));
       const savedProfiles = localStorage.getItem('odin:profiles');
       if (savedProfiles) { const parsed = JSON.parse(savedProfiles); if (Array.isArray(parsed)) setUserProfiles(parsed.filter((entry) => entry && entry.patch && typeof entry.patch.profileName === 'string').map((entry) => ({ ...entry, builtIn: false }))); }
     } catch {} finally { storageReady.current = true; }
@@ -347,6 +399,16 @@ export default function Home() {
   // Switching views kept the previous scroll offset, so the solver opened part-way down the page.
   useEffect(() => { window.scrollTo({ top: 0 }); }, [view]);
   useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => undefined); }, []);
+  // The catalogue is a static file rather than a bundled module so it can be swapped without a
+  // rebuild. A failed fetch is not fatal: the picker simply shows whatever the user has added.
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/bullets.json')
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
+      .then((data) => { if (!cancelled) setCatalogue(parseBullets(data)); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
   useEffect(() => { if (storageReady.current) safeWrite('odin:inputs', JSON.stringify(inputs)); }, [inputs]);
   useEffect(() => { if (storageReady.current) safeWrite('odin:optic', opticId); }, [opticId]);
   const persistSessions = (next: Session[]) => { setSessions(next); return safeWrite('odin:sessions', JSON.stringify(next)); };
@@ -358,6 +420,32 @@ export default function Home() {
     setInputs((current) => ({ ...current, profileName: name }));
     flash(persistProfiles(next) ? `Saved “${name}”` : 'Profile held in memory — device storage unavailable');
   };
+  const bullets = useMemo(() => mergeBullets(catalogue, customBullets), [catalogue, customBullets]);
+  const persistBullets = (next: Bullet[]) => { setCustomBullets(next); return safeWrite('odin:bullets', JSON.stringify(next)); };
+  const pickBullet = (bullet: Bullet) => setInputs((current) => ({
+    ...current,
+    bulletName: bulletDisplayName(bullet),
+    bulletWeightGr: bullet.weightGr,
+    bulletDiameterIn: bullet.diameterIn,
+    bulletLengthIn: bullet.lengthIn,
+    ballisticCoefficient: bullet.bcG7,
+  }));
+  const saveCustomBullet = (manufacturer: string, model: string) => {
+    const bullet: Bullet = { manufacturer, model, weightGr: inputs.bulletWeightGr, diameterIn: inputs.bulletDiameterIn, lengthIn: inputs.bulletLengthIn, bcG7: inputs.ballisticCoefficient, source: 'user entered', custom: true };
+    const next = [...customBullets.filter((entry) => bulletKey(entry) !== bulletKey(bullet)), bullet];
+    setInputs((current) => ({ ...current, bulletName: bulletDisplayName(bullet) }));
+    flash(persistBullets(next) ? `Added ${bulletDisplayName(bullet)}` : 'Bullet held in memory — device storage unavailable');
+  };
+  const importBullets = (file: File) => {
+    file.text()
+      .then((text) => {
+        const parsed = parseBullets(JSON.parse(text)).map((bullet) => ({ ...bullet, custom: true }));
+        if (!parsed.length) { flash('No usable bullets in that file'); return; }
+        flash(persistBullets(parsed) ? `Imported ${parsed.length} bullets` : 'Imported, but device storage is unavailable');
+      })
+      .catch(() => flash('Could not read that file as JSON'));
+  };
+  const exportBullets = () => downloadBlob(new Blob([JSON.stringify({ schemaVersion: 1, updated: new Date().toISOString().slice(0, 10), note: 'Exported from ODIN Ballistics Lab.', bullets }, null, 2)], { type: 'application/json' }), 'odin-bullets.json');
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
@@ -366,12 +454,12 @@ export default function Home() {
   };
   const loadSession = (session: Session) => { setInputs({ ...defaultInputs, ...session.inputs }); if (session.opticId) setOpticId(session.opticId); setView('solver'); flash('Saved inputs restored'); };
   const downloadBackup = () => {
-    const payload = { product: 'ODIN Ballistics Lab', schemaVersion: 2, exportedAt: new Date().toISOString(), currentInputs: inputs, currentOpticId: opticId, profiles: userProfiles, sessions };
+    const payload = { product: 'ODIN Ballistics Lab', schemaVersion: 2, exportedAt: new Date().toISOString(), currentInputs: inputs, currentOpticId: opticId, profiles: userProfiles, customBullets, sessions };
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `odin-backup-${new Date().toISOString().slice(0, 10)}.json`);
   };
   return <main className="app-shell">
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><span className="brand-mark">O</span><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
-    {view === 'solver' && <Solver inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId}/>}
+    {view === 'solver' && <Solver inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine v0.1 · Local-first preview</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>{toast && <div className="toast" role="status">✓ {toast}</div>}

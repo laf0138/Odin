@@ -15,6 +15,7 @@
 
 export type BallisticInputs = {
   profileName: string;
+  bulletName: string;
   rangeYd: number;
   currentDialRangeYd: number;
   muzzleVelocityFps: number;
@@ -122,6 +123,7 @@ export function sanitizeInputs(inputs: BallisticInputs): BallisticInputs {
   return {
     ...inputs,
     profileName: typeof inputs.profileName === 'string' && inputs.profileName.trim() ? inputs.profileName : 'Unnamed profile',
+    bulletName: typeof inputs.bulletName === 'string' ? inputs.bulletName : '',
     rangeYd: safe(inputs.rangeYd, 0, MAX_RANGE_YD, 100),
     currentDialRangeYd: safe(inputs.currentDialRangeYd, 0, MAX_RANGE_YD, 100),
     muzzleVelocityFps: safe(inputs.muzzleVelocityFps, 300, 5000, 2700),
@@ -372,6 +374,7 @@ export function trueMuzzleVelocity(inputs: BallisticInputs, observedRangeYd: num
 
 export const defaultInputs: BallisticInputs = {
   profileName: 'Atlas / 6.5 CM',
+  bulletName: 'Hornady 140 gr ELD Match',
   rangeYd: 700,
   currentDialRangeYd: 100,
   muzzleVelocityFps: 2720,

@@ -1,5 +1,8 @@
-const CACHE = 'odin-shell-v1';
-const PRECACHE = ['/', '/manifest.webmanifest', '/favicon.svg', '/og.png'];
+const CACHE = 'odin-shell-v2';
+const PRECACHE = ['/', '/manifest.webmanifest', '/favicon.svg', '/og.png', '/bullets.json'];
+// The bullet catalogue is meant to be edited and replaced, so it must not be trapped behind the
+// cache-first rule that serves the immutable app shell. Network first, cache as the offline copy.
+const NETWORK_FIRST = ['/bullets.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting()));
@@ -15,6 +18,13 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(fetch(event.request).then((response) => {
       const copy = response.clone(); caches.open(CACHE).then((cache) => cache.put('/', copy)); return response;
     }).catch(() => caches.match('/')));
+    return;
+  }
+  if (NETWORK_FIRST.includes(new URL(event.request.url).pathname)) {
+    event.respondWith(fetch(event.request).then((response) => {
+      if (response.ok) { const copy = response.clone(); caches.open(CACHE).then((cache) => cache.put(event.request, copy)); }
+      return response;
+    }).catch(() => caches.match(event.request)));
     return;
   }
   event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
