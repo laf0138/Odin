@@ -2,10 +2,31 @@
 # Double-click to publish ODIN to your own Tailscale network, so the iPhone can install it.
 # Nothing here is reachable from the public internet: only devices signed into your tailnet.
 
-cd "$(dirname "$0")" || exit 1
+# Find the project rather than assuming this file sits in it, since a copy of this script on
+# the Desktop or the Dock would otherwise act on whatever directory it landed in.
+ODIN_PROJECT=""
+for candidate in "${0:A:h}" "$HOME/Documents/Odin/app"; do
+  if [ -f "$candidate/package.json" ] && grep -q '"check:ballistics"' "$candidate/package.json" 2>/dev/null; then
+    ODIN_PROJECT="$candidate"; break
+  fi
+done
+if [ -z "$ODIN_PROJECT" ]; then
+  clear
+  echo "Could not find the ODIN project."
+  echo
+  echo "  Looked in: ${0:A:h}"
+  echo "         and: $HOME/Documents/Odin/app"
+  echo
+  echo "If you moved the project, run the copy of this file inside its folder."
+  echo; echo "Press any key to close."; read -k 1; exit 1
+fi
+cd "$ODIN_PROJECT" || exit 1
+[ -n "$ODIN_CHECK_ONLY" ] && { echo "$ODIN_PROJECT"; exit 0; }
+
 clear
 echo "ODIN — share to iPhone over Tailscale"
 echo "======================================"
+echo "$ODIN_PROJECT"
 echo
 
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
