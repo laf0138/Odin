@@ -45,6 +45,36 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * Every numeric field is user-editable, and an empty <input type="number"> yields
+ * Number('') === 0. Left unguarded that puts a zero muzzle velocity or a zero zero-range
+ * into the solver and propagates NaN through the entire solution, including the canvases.
+ * Clamp to physically sane envelopes before any arithmetic touches these values.
+ */
+function safe(value: number, min: number, max: number, fallback: number) {
+  return Number.isFinite(value) ? clamp(value, min, max) : fallback;
+}
+
+export function sanitizeInputs(inputs: BallisticInputs): BallisticInputs {
+  return {
+    ...inputs,
+    rangeYd: safe(inputs.rangeYd, 0, MAX_RANGE_YD, 100),
+    currentDialRangeYd: safe(inputs.currentDialRangeYd, 0, MAX_RANGE_YD, 100),
+    muzzleVelocityFps: safe(inputs.muzzleVelocityFps, 300, 5000, 2700),
+    ballisticCoefficient: safe(inputs.ballisticCoefficient, 0.05, 1.5, 0.3),
+    bulletWeightGr: safe(inputs.bulletWeightGr, 10, 1000, 140),
+    zeroRangeYd: safe(inputs.zeroRangeYd, 25, MAX_RANGE_YD, 100),
+    sightHeightIn: safe(inputs.sightHeightIn, 0, 12, 1.5),
+    temperatureF: safe(inputs.temperatureF, -60, 140, 59),
+    stationPressureInHg: safe(inputs.stationPressureInHg, 10, 35, 29.92),
+    humidityPct: safe(inputs.humidityPct, 0, 100, 0),
+    altitudeFt: safe(inputs.altitudeFt, -1400, 30000, 0),
+    inclineDeg: safe(inputs.inclineDeg, -60, 60, 0),
+    windSpeedMph: safe(inputs.windSpeedMph, 0, 100, 0),
+    windClock: safe(inputs.windClock, 0, 12, 12),
+  };
+}
+
 function airDensityRatio(inputs: BallisticInputs) {
   const tempK = (inputs.temperatureF - 32) * (5 / 9) + 273.15;
   const pressurePa = inputs.stationPressureInHg * 3386.389;
@@ -66,7 +96,8 @@ function stateAtRange(rangeYd: number, inputs: BallisticInputs, densityRatio: nu
   return { rangeFt, velocity, time };
 }
 
-export function calculateBallistics(inputs: BallisticInputs): BallisticSolution {
+export function calculateBallistics(rawInputs: BallisticInputs): BallisticSolution {
+  const inputs = sanitizeInputs(rawInputs);
   const densityRatio = airDensityRatio(inputs);
   const zero = stateAtRange(inputs.zeroRangeYd, inputs, densityRatio);
   const sightHeightFt = inputs.sightHeightIn / 12;
@@ -107,8 +138,10 @@ export function calculateBallistics(inputs: BallisticInputs): BallisticSolution 
   const maxOrdinateFt = Math.max(0, ...trajectory.filter((p) => p.rangeYd <= targetRangeYd).map((p) => p.pathIn / 12));
 
   const warnings: string[] = [];
-  if (inputs.rangeYd > MAX_RANGE_YD) warnings.push('Requested range was limited to the 1.1-mile revision envelope.');
+  if (rawInputs.rangeYd > MAX_RANGE_YD) warnings.push('Requested range was limited to the 1.1-mile revision envelope.');
   else if (inputs.rangeYd > 1200) warnings.push('Long-range preview: model confidence is reduced beyond 1,200 yd.');
+  if (rawInputs.zeroRangeYd !== inputs.zeroRangeYd) warnings.push('Zero range was out of range and has been clamped; confirm the ballistic zero.');
+  if (rawInputs.muzzleVelocityFps !== inputs.muzzleVelocityFps) warnings.push('Muzzle velocity was out of range and has been clamped.');
   if (target.velocityFps < 1_125) warnings.push('Predicted impact velocity is near or below the transonic region.');
   if (inputs.stationPressureInHg < 20 || inputs.stationPressureInHg > 32) warnings.push('Check station pressure; it is outside the usual operating range.');
   if (inputs.ballisticCoefficient < 0.1 || inputs.ballisticCoefficient > 0.8) warnings.push('Ballistic coefficient is unusual; confirm the drag-model source.');
