@@ -1,5 +1,6 @@
 export type BallisticInputs = {
   rangeYd: number;
+  currentDialRangeYd: number;
   muzzleVelocityFps: number;
   ballisticCoefficient: number;
   bulletWeightGr: number;
@@ -38,6 +39,7 @@ export type BallisticSolution = {
 const G_FPS2 = 32.174;
 const STANDARD_DENSITY = 1.225;
 const DRAG_LENGTH_FT = 17_000;
+export const MAX_RANGE_YD = 1_936;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -93,16 +95,20 @@ export function calculateBallistics(inputs: BallisticInputs): BallisticSolution 
     };
   };
 
-  const maximum = Math.max(inputs.rangeYd, 1000);
+  const targetRangeYd = clamp(inputs.rangeYd, 0, MAX_RANGE_YD);
+  const maximum = Math.max(targetRangeYd, 1000);
   const trajectory: TrajectoryPoint[] = [];
   for (let yard = 0; yard <= maximum; yard += 10) trajectory.push(pointAt(yard));
-  const tableRanges = new Set<number>([100, 300, 500, inputs.rangeYd, 700, 900, 1000].filter((yard) => yard <= maximum));
+  const tableRanges = new Set<number>();
+  for (let yard = 100; yard <= targetRangeYd; yard += 100) tableRanges.add(yard);
+  tableRanges.add(targetRangeYd);
   const table = [...tableRanges].sort((a, b) => a - b).map(pointAt);
-  const target = pointAt(inputs.rangeYd);
-  const maxOrdinateFt = Math.max(0, ...trajectory.filter((p) => p.rangeYd <= inputs.rangeYd).map((p) => p.pathIn / 12));
+  const target = pointAt(targetRangeYd);
+  const maxOrdinateFt = Math.max(0, ...trajectory.filter((p) => p.rangeYd <= targetRangeYd).map((p) => p.pathIn / 12));
 
   const warnings: string[] = [];
-  if (inputs.rangeYd > 1200) warnings.push('Extended-range output exceeds the preview engine’s recommended envelope.');
+  if (inputs.rangeYd > MAX_RANGE_YD) warnings.push('Requested range was limited to the 1.1-mile revision envelope.');
+  else if (inputs.rangeYd > 1200) warnings.push('Long-range preview: model confidence is reduced beyond 1,200 yd.');
   if (target.velocityFps < 1_125) warnings.push('Predicted impact velocity is near or below the transonic region.');
   if (inputs.stationPressureInHg < 20 || inputs.stationPressureInHg > 32) warnings.push('Check station pressure; it is outside the usual operating range.');
   if (inputs.ballisticCoefficient < 0.1 || inputs.ballisticCoefficient > 0.8) warnings.push('Ballistic coefficient is unusual; confirm the drag-model source.');
@@ -122,6 +128,7 @@ export function calculateBallistics(inputs: BallisticInputs): BallisticSolution 
 
 export const defaultInputs: BallisticInputs = {
   rangeYd: 700,
+  currentDialRangeYd: 100,
   muzzleVelocityFps: 2720,
   ballisticCoefficient: 0.326,
   bulletWeightGr: 140,
