@@ -13,7 +13,7 @@ const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ') + 'Z';
 
 // Stamp the source copy (public/sw.js) so it ships into dist on next build.
 // We also patch the dist copy so the current build is immediately correct.
-for (const rel of ['public/sw.js', 'dist/sw.js']) {
+for (const rel of ['public/sw.js', 'dist/sw.js', 'dist/client/sw.js']) {
   const path = join(root, rel);
   try {
     const src = readFileSync(path, 'utf8');
