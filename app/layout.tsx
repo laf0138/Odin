@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://odin-ballistics-lab.openai.site'),
+  metadataBase: new URL('https://odin-ballistics-lab.lanefishburn.chatgpt.site'),
   title: 'ODIN Ballistics Lab',
   description: 'A transparent, offline-first exterior ballistics workspace.',
   openGraph: {
