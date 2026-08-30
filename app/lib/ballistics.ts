@@ -32,6 +32,8 @@ export type BallisticInputs = {
   muzzleVelocityRefTempF: number;
   /** Propellant velocity sensitivity, fps per degree F. 0 disables the correction. */
   powderSensitivityFpsPerF: number;
+  /** Round-to-round muzzle velocity standard deviation, fps. 0 means not characterised. */
+  muzzleVelocitySdFps: number;
   /** Measured propellant temperature. Ignored while powderTempTracksAir is set. */
   powderTempF: number;
   powderTempTracksAir: boolean;
@@ -64,8 +66,19 @@ export type TrajectoryPoint = {
   /** Correction components, in mil, that sum into elevationMil / windageMil. */
   windMil: number;
   spinDriftMil: number;
+  aeroJumpMil: number;
   coriolisHorizontalMil: number;
   coriolisVerticalMil: number;
+};
+
+export type VelocityCone = {
+  sdFps: number;
+  /** Half-height of the one-sigma band at the target. */
+  oneSigmaMil: number;
+  oneSigmaIn: number;
+  /** Full height of the band containing ~95% of rounds, i.e. plus and minus 1.96 sigma. */
+  ninetyFiveMil: number;
+  ninetyFiveIn: number;
 };
 
 export type BallisticSolution = {
@@ -79,6 +92,8 @@ export type BallisticSolution = {
   powderTempF: number;
   speedOfSoundFps: number;
   stabilityFactor: number;
+  /** Vertical dispersion implied by round-to-round velocity spread. Null when uncharacterised. */
+  velocityCone: VelocityCone | null;
   maxOrdinateFt: number;
   /**
    * Reads any range off the integration that produced this solution. The turret reference
@@ -95,6 +110,8 @@ export type BallisticSolution = {
 const G_FPS2 = 32.174;
 const STANDARD_DENSITY = 1.225;
 const EARTH_RATE_RAD_S = 7.292115e-5;
+const MOA_PER_MIL = 3.43775;
+const FPS_PER_MPH = 1.466667;
 /** (pi/8) * standard air density (lb/ft^3) / 144, so that BC may be used in lb/in^2. */
 const DRAG_K = Math.PI / 8 * 0.0764742 / 144;
 /** grains -> ft-lb: 7000 gr/lb, and v^2/2g. */
@@ -154,6 +171,7 @@ export function sanitizeInputs(inputs: BallisticInputs): BallisticInputs {
     opticTravelMil: safe(inputs.opticTravelMil, 0, 40, 0),
     muzzleVelocityRefTempF: safe(inputs.muzzleVelocityRefTempF, -60, 140, 59),
     powderSensitivityFpsPerF: safe(inputs.powderSensitivityFpsPerF, 0, 5, 0),
+    muzzleVelocitySdFps: safe(inputs.muzzleVelocitySdFps, 0, 200, 0),
     powderTempF: safe(inputs.powderTempF, -60, 160, 59),
     zeroTemperatureF: safe(inputs.zeroTemperatureF, -60, 140, 59),
     zeroPressureInHg: safe(inputs.zeroPressureInHg, 10, 35, 29.92),
@@ -306,11 +324,30 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
 
   // Positive at 3 o'clock. A wind FROM 3 o'clock pushes the bullet left, so this signed value
   // is already the required right-hand correction rather than the drift.
-  const crosswindFps = inputs.windSpeedMph * 1.466667 * Math.sin(inputs.windClock / 12 * Math.PI * 2);
+  const crosswindFps = inputs.windSpeedMph * FPS_PER_MPH * Math.sin(inputs.windClock / 12 * Math.PI * 2);
   // A twist rate of zero means "not entered", not "infinitely fast". Without this guard the
   // (Sg + 1.2) term still yields drift for a rifle whose barrel the user never described.
   const twistSign = Math.sign(inputs.twistRateIn);
   const spinDriftScale = stabilityFactor > 0 && twistSign !== 0 ? 1.25 * (stabilityFactor + 1.2) / 12 : 0;
+
+  /**
+   * Aerodynamic jump. A crosswind briefly tilts the bullet's axis relative to the airflow as it
+   * leaves the muzzle, and a gyroscopically stable bullet answers that off-axis load by
+   * deflecting at right angles to it: a horizontal wind produces a VERTICAL error.
+   *
+   * Litz's estimate, in MOA per mph of crosswind:  0.01*Sg - 0.0024*L + 0.032, L in calibres.
+   * It is an angular perturbation imparted at the muzzle, so unlike drop or drift it does not
+   * grow with range: the mil value is the same at 300 yd as at 1,900.
+   *
+   * Direction, which is counter-intuitive: with a right-hand twist a wind from the RIGHT puts
+   * the bullet HIGH, so the correction is downward. Guarded on stability for the same reason as
+   * spin drift, since an uncharacterised barrel must not manufacture a correction.
+   */
+  const bulletLengthCal = inputs.bulletLengthIn / inputs.bulletDiameterIn;
+  const jumpMoaPerMph = stabilityFactor > 0 && twistSign !== 0
+    ? Math.max(0, 0.01 * stabilityFactor - 0.0024 * bulletLengthCal + 0.032)
+    : 0;
+  const aeroJumpMil = -twistSign * jumpMoaPerMph * (crosswindFps / FPS_PER_MPH) / MOA_PER_MIL;
   const latRad = inputs.latitudeDeg * Math.PI / 180;
   const azRad = inputs.azimuthDeg * Math.PI / 180;
 
@@ -329,9 +366,10 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
     const coriolisHorizontalMil = -EARTH_RATE_RAD_S * Math.sin(latRad) * rangeFt * t * toMil;
     const coriolisVerticalMil = -EARTH_RATE_RAD_S * Math.cos(latRad) * Math.sin(azRad) * rangeFt * t * toMil;
 
+    const jumpMil = rangeFt > 0 ? aeroJumpMil : 0;
     return {
       rangeYd,
-      elevationMil: dropMil + coriolisVerticalMil,
+      elevationMil: dropMil + coriolisVerticalMil + jumpMil,
       windageMil: windMil + spinDriftMil + coriolisHorizontalMil,
       velocityFps: state.velocityFps,
       machNumber: state.velocityFps / soundFps,
@@ -340,6 +378,7 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
       pathIn: pathFt * 12,
       windMil,
       spinDriftMil,
+      aeroJumpMil: jumpMil,
       coriolisHorizontalMil,
       coriolisVerticalMil,
     };
@@ -353,6 +392,32 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   const table = [...tableRanges].sort((a, b) => a - b).map(pointAt);
   const target = pointAt(targetRangeYd);
   const maxOrdinateFt = Math.max(0, ...trajectory.filter((p) => p.rangeYd <= targetRangeYd).map((p) => p.pathIn / 12));
+
+  /**
+   * Velocity spread becomes vertical spread at range, and it is the term that decides whether a
+   * small target is even hittable. Solved by re-running the trajectory one standard deviation
+   * either side of the nominal velocity and taking half the difference in elevation, so it
+   * inherits the real drag curve instead of assuming drop scales linearly with velocity.
+   *
+   * The nested calls pass a zero SD, which is what terminates the recursion.
+   */
+  let velocityCone: VelocityCone | null = null;
+  if (inputs.muzzleVelocitySdFps > 0 && targetRangeYd > 0) {
+    const elevationAtOffset = (offsetFps: number) => calculateBallistics({
+      ...inputs, muzzleVelocitySdFps: 0, muzzleVelocityFps: inputs.muzzleVelocityFps + offsetFps,
+    }).target.elevationMil;
+    const slow = elevationAtOffset(-inputs.muzzleVelocitySdFps);
+    const fast = elevationAtOffset(inputs.muzzleVelocitySdFps);
+    const oneSigmaMil = Math.abs(slow - fast) / 2;
+    const milToIn = targetRangeYd * 36 / 1000;
+    velocityCone = {
+      sdFps: inputs.muzzleVelocitySdFps,
+      oneSigmaMil,
+      oneSigmaIn: oneSigmaMil * milToIn,
+      ninetyFiveMil: oneSigmaMil * 3.92,
+      ninetyFiveIn: oneSigmaMil * 3.92 * milToIn,
+    };
+  }
 
   const warnings: string[] = [];
   const confidenceNotes: string[] = [];
@@ -383,6 +448,7 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   if (targetRangeYd > 1200) { confidence -= 6; confidenceNotes.push('Beyond 1,200 yd, unverified against live fire'); }
   if (inputs.latitudeDeg === 0 && inputs.azimuthDeg === 0) confidenceNotes.push('Coriolis inactive: latitude and azimuth unset');
   if (inputs.powderSensitivityFpsPerF === 0) confidenceNotes.push('Powder temperature sensitivity not characterised');
+  if (inputs.muzzleVelocitySdFps === 0) confidenceNotes.push('Velocity spread not characterised');
   else if (Math.abs(muzzleVelocityFps - inputs.muzzleVelocityFps) >= 15) warnings.push(`Powder at ${powderTempF.toFixed(0)}°F shifts muzzle velocity to ${muzzleVelocityFps.toFixed(0)} fps from the ${inputs.muzzleVelocityRefTempF.toFixed(0)}°F reference.`);
   if (inputs.zeroAtmosphereTracksCurrent) confidenceNotes.push('Zero assumed established in today\'s conditions');
 
@@ -397,11 +463,12 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
     powderTempF,
     speedOfSoundFps: soundFps,
     stabilityFactor,
+    velocityCone,
     maxOrdinateFt,
     confidence: clamp(confidence, 40, 96),
     confidenceNotes,
     warnings,
-    model: 'Point mass · McCoy G7 drag table · RK4 · spin drift + Coriolis',
+    model: 'Point mass · McCoy G7 drag table · RK4 · spin drift, Coriolis, aerodynamic jump',
   };
 }
 
@@ -442,6 +509,7 @@ export const defaultInputs: BallisticInputs = {
   opticTravelMil: 0,
   muzzleVelocityRefTempF: 59,
   powderSensitivityFpsPerF: 0,
+  muzzleVelocitySdFps: 0,
   powderTempF: 59,
   powderTempTracksAir: true,
   zeroAtmosphereTracksCurrent: true,

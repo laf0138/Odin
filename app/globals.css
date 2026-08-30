@@ -17,3 +17,4 @@
 .setup-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:16px;align-items:start}.card-view{display:flex;flex-direction:column;gap:14px}.card-view .data-table-panel{width:100%}
 .odin-mark{display:block;flex:none;object-fit:contain}
 .update-toast{display:flex;align-items:center;gap:10px;bottom:70px}.update-toast button{background:#07120e;color:#c4ffd5;border:0;border-radius:5px;padding:5px 10px;font-size:10px;font-weight:700;cursor:pointer}
+.impact-strip.five{grid-template-columns:repeat(5,1fr)}.cone-note{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);margin-top:16px;padding-top:14px;font-size:9px;color:#6e837a}.cone-note b{color:#a6b7b0;font-size:8px;letter-spacing:.1em;text-transform:uppercase}.cone-note span{color:#91a49c;font-size:11px}

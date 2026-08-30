@@ -203,6 +203,54 @@ ok(thinFixed.trajectory.every((p) => Object.values(p).every(Number.isFinite)), '
 ok(Math.abs(thinFixed.target.elevationMil - thinTracking.target.elevationMil) < 0.5, 'and the effect stays small for a 100 yd zero');
 
 /* ------------------------------------------------------------------ *
+ * 8e. Aerodynamic jump. A crosswind produces a VERTICAL error, imparted at the
+ * muzzle, so it is an angle that does not grow with range.
+ * ------------------------------------------------------------------ */
+const jumpCase = { ...seaLevel, twistRateIn: 8, bulletLengthIn: 1.35, bulletDiameterIn: 0.264 };
+const jumpAt = (yd, patch = {}) => calculateBallistics({ ...jumpCase, rangeYd: yd, windSpeedMph: 10, windClock: 3, ...patch }).target.aeroJumpMil;
+
+// The signature: identical in mils at every range. Drop and drift both grow; jump does not.
+const jumpSpan = [300, 600, 1000, 1500, 1936].map((yd) => jumpAt(yd));
+ok(Math.max(...jumpSpan) - Math.min(...jumpSpan) < 1e-9, 'jump is range independent in mils');
+ok(Math.abs(jumpSpan[0]) > 0.05, 'and is large enough to matter');
+
+// Litz: Y = 0.01*Sg - 0.0024*L + 0.032 MOA per mph, L in calibres.
+const sg = calculateBallistics({ ...jumpCase, rangeYd: 1000 }).stabilityFactor;
+const expectedMoaPerMph = 0.01 * sg - 0.0024 * (1.35 / 0.264) + 0.032;
+near(Math.abs(jumpAt(1000)) * 3.43775 / 10, expectedMoaPerMph, 1e-9, 'jump matches the published estimate');
+
+// Direction: right-hand twist with wind from the RIGHT puts the bullet high, so come down.
+ok(jumpAt(1000) < 0, 'RH twist, wind from 3 o’clock: bullet strikes high, correction is down');
+ok(jumpAt(1000, { windClock: 9 }) > 0, 'wind from 9 o’clock reverses it');
+ok(jumpAt(1000, { twistRateIn: -8 }) > 0, 'a left-hand barrel reverses it');
+near(jumpAt(1000) + jumpAt(1000, { windClock: 9 }), 0, 1e-9, 'opposing winds cancel');
+near(jumpAt(1000, { windClock: 12 }), 0, 1e-9, 'a pure headwind produces no jump');
+near(jumpAt(1000, { windSpeedMph: 0 }), 0, 1e-9, 'no wind, no jump');
+near(jumpAt(1000, { twistRateIn: 0 }), 0, 1e-9, 'an uncharacterised barrel manufactures no jump');
+// Linear in crosswind.
+near(jumpAt(1000, { windSpeedMph: 20 }), jumpAt(1000) * 2, 1e-9, 'jump scales linearly with crosswind');
+// It must actually reach the elevation the shooter dials.
+const withWind = calculateBallistics({ ...jumpCase, rangeYd: 1000, windSpeedMph: 10, windClock: 3 }).target;
+near(withWind.elevationMil - calculateBallistics({ ...jumpCase, rangeYd: 1000 }).target.elevationMil, withWind.aeroJumpMil, 1e-9, 'jump is included in the elevation solution');
+
+/* ------------------------------------------------------------------ *
+ * 8f. Velocity spread becomes vertical spread at range.
+ * ------------------------------------------------------------------ */
+assert.equal(calculateBallistics({ ...seaLevel, rangeYd: 1000 }).velocityCone, null, 'an uncharacterised SD reports no cone'); checks++;
+assert.equal(calculateBallistics({ ...seaLevel, rangeYd: 0, muzzleVelocitySdFps: 15 }).velocityCone, null, 'no cone at the muzzle'); checks++;
+const cone = (yd, sd) => calculateBallistics({ ...seaLevel, rangeYd: yd, muzzleVelocitySdFps: sd }).velocityCone;
+ok(cone(1000, 15).oneSigmaIn > cone(1000, 10).oneSigmaIn, 'a worse SD opens the cone');
+ok(cone(1500, 10).oneSigmaIn > cone(1000, 10).oneSigmaIn, 'the cone opens with range');
+// Growth is faster than linear in range, because time of flight stretches.
+const ratio = cone(1500, 10).oneSigmaIn / cone(1000, 10).oneSigmaIn;
+ok(ratio > 1.5, `cone growth outpaces range, got ${ratio.toFixed(2)}x from 1000 to 1500 yd`);
+near(cone(1000, 20).oneSigmaIn / cone(1000, 10).oneSigmaIn, 2, 0.05, 'the cone scales with SD');
+near(cone(1000, 10).ninetyFiveMil / cone(1000, 10).oneSigmaMil, 3.92, 1e-9, 'the 95% band is 3.92 sigma tall');
+near(cone(1000, 10).ninetyFiveIn, cone(1000, 10).ninetyFiveMil * 1000 * 36 / 1000 / 1000 * 1000, 0.01, 'inches and mils agree at 1000 yd');
+ok(cone(1000, 10).oneSigmaIn > 1 && cone(1000, 10).oneSigmaIn < 6, `10 fps SD should be a couple of inches at 1000 yd, got ${cone(1000, 10).oneSigmaIn.toFixed(1)}`);
+ok(Number.isFinite(cone(1936, 50).ninetyFiveIn), 'a poor load at extreme range still resolves');
+
+/* ------------------------------------------------------------------ *
  * 9. Budget
  * ------------------------------------------------------------------ */
 const started = performance.now();

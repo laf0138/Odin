@@ -17,7 +17,7 @@ type Session = { id: string; createdAt: string; inputs: BallisticInputs; opticId
  * firing point. Environment, wind, target range and turret state are deliberately excluded so
  * loading a profile mid-string never discards the conditions you just measured.
  */
-const PROFILE_FIELDS = ['profileName', 'bulletName', 'muzzleVelocityFps', 'ballisticCoefficient', 'bulletWeightGr', 'bulletDiameterIn', 'bulletLengthIn', 'twistRateIn', 'sightHeightIn', 'opticTravelMil', 'zeroRangeYd', 'muzzleVelocityRefTempF', 'powderSensitivityFpsPerF', 'zeroAtmosphereTracksCurrent', 'zeroTemperatureF', 'zeroPressureInHg', 'zeroHumidityPct'] as const;
+const PROFILE_FIELDS = ['profileName', 'bulletName', 'muzzleVelocityFps', 'ballisticCoefficient', 'bulletWeightGr', 'bulletDiameterIn', 'bulletLengthIn', 'twistRateIn', 'sightHeightIn', 'opticTravelMil', 'zeroRangeYd', 'muzzleVelocityRefTempF', 'powderSensitivityFpsPerF', 'muzzleVelocitySdFps', 'zeroAtmosphereTracksCurrent', 'zeroTemperatureF', 'zeroPressureInHg', 'zeroHumidityPct'] as const;
 type ProfilePatch = Pick<BallisticInputs, typeof PROFILE_FIELDS[number]>;
 type Profile = { id: string; builtIn: boolean; patch: ProfilePatch };
 
@@ -177,6 +177,7 @@ function TrajectoryCanvas({ solution, targetRange }: { solution: BallisticSoluti
 }
 
 function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa, optic = OPTIC_PRESETS[0] }: { solution: BallisticSolution; mode: ReticleMode; targetStyle: TargetStyle; magnification: number; targetSizeIn: number; dispersionMoa: number; optic?: OpticPreset }) {
+  const coneSigmaMil = solution.velocityCone?.oneSigmaMil ?? 0;
   const ref = useCanvasPainter((ctx, w, h) => {
     const cx = w / 2, cy = h / 2, radius = Math.min(w, h) * .475;
     ctx.fillStyle = '#030806'; ctx.fillRect(0, 0, w, h); ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
@@ -208,8 +209,14 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
       if (optic.reticle === 'mil-tree') { ctx.fillStyle = reticleColor; for (let row = 2; row <= 9; row++) for (let col = -row; col <= row; col += 2) { ctx.beginPath(); ctx.arc(cx + col * tickPx, cy + row * tickPx, 1.25, 0, Math.PI * 2); ctx.fill(); } }
       if (optic.reticle === 'bdc') { for (let row = 1; row <= 5; row++) { const half = (6 - row) * tickPx * .42; ctx.beginPath(); ctx.moveTo(cx - half, cy + row * tickPx); ctx.lineTo(cx + half, cy + row * tickPx); ctx.stroke(); } }
     }
-    // dispersionMoa describes group DIAMETER, so the ring radius is half of it.
-    const dispersionPx = Math.max(4, dispersionMoa * .2909 * milPx / 2); ctx.fillStyle = 'rgba(255,75,54,.08)'; ctx.strokeStyle = 'rgba(255,115,90,.45)'; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.arc(tx, ty, dispersionPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+    // dispersionMoa describes group DIAMETER, so the ring radius is half of it. Velocity spread
+    // adds vertically only, which makes the group an ellipse rather than a circle. A group's
+    // extreme spread is roughly four sigma, so the radius is treated as two sigma of precision
+    // and combined with the velocity sigma in quadrature before going back out to two sigma.
+    const groupRadiusMil = dispersionMoa * .2909 / 2;
+    const verticalRadiusMil = coneSigmaMil > 0 ? 2 * Math.hypot(groupRadiusMil / 2, coneSigmaMil) : groupRadiusMil;
+    const dispersionPx = Math.max(4, groupRadiusMil * milPx); const verticalPx = Math.max(4, verticalRadiusMil * milPx);
+    ctx.fillStyle = 'rgba(255,75,54,.08)'; ctx.strokeStyle = 'rgba(255,115,90,.45)'; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.ellipse(tx, ty, dispersionPx, verticalPx, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = 'rgba(255,64,50,.98)'; ctx.shadowColor = '#ff493b'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(tx, ty, 2.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,100,82,.6)'; ctx.beginPath(); ctx.arc(tx, ty, 5.5, 0, Math.PI * 2); ctx.stroke();
     if (cueLimited) { ctx.fillStyle = '#ffbd78'; ctx.font = '700 9px Arial'; ctx.textAlign = 'center'; ctx.fillText('HOLD OUTSIDE VIEW', tx, Math.max(18, ty - 20)); }
     ctx.restore();
@@ -397,8 +404,9 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
             {!inputs.powderTempTracksAir && <NumberInput label="Powder temp" value={inputs.powderTempF} unit="°F" min={-60} max={160} onChange={(v) => set('powderTempF', v)}/>}
             <NumberInput label="Chrono temp" value={inputs.muzzleVelocityRefTempF} unit="°F" min={-60} max={140} onChange={(v) => set('muzzleVelocityRefTempF', v)}/>
             <NumberInput label="Sensitivity" value={inputs.powderSensitivityFpsPerF} unit="fps/°F" step={0.1} min={0} max={5} onChange={(v) => set('powderSensitivityFpsPerF', v)}/>
+            <NumberInput label="Velocity SD" value={inputs.muzzleVelocitySdFps} unit="fps" step={0.5} min={0} max={200} onChange={(v) => set('muzzleVelocitySdFps', v)}/>
           </div>
-          <p className="density-note">Powder tracks the temperature of the ammunition, not the air: a box left to acclimate reaches the box temperature. Chrono temp is the air temperature when you measured {fmt(inputs.muzzleVelocityFps)} fps. Sensitivity is typically 1&ndash;2 fps/&deg;F; leave it at 0 until you have measured your own load across a temperature spread. Now solving at {fmt(solution.muzzleVelocityFps)} fps for {fmt(solution.powderTempF)}&deg;F powder.</p>
+          <p className="density-note">Powder tracks the temperature of the ammunition, not the air: a box left to acclimate reaches the box temperature. Chrono temp is the air temperature when you measured {fmt(inputs.muzzleVelocityFps)} fps. Sensitivity is typically 1&ndash;2 fps/&deg;F; leave it at 0 until you have measured your own load across a temperature spread. Now solving at {fmt(solution.muzzleVelocityFps)} fps for {fmt(solution.powderTempF)}&deg;F powder. Velocity SD is the standard deviation across a chronographed string; it drives the vertical spread shown with the solution and leaves it hidden at 0.</p>
         </section>
         <section className="panel"><div className="panel-label">ZERO CONDITIONS <span className="fresh">{inputs.zeroAtmosphereTracksCurrent ? 'ASSUMED' : 'RECORDED'}</span></div>
           <div className="setting-row"><span>Zeroed in</span><div className="mini-buttons"><button className={inputs.zeroAtmosphereTracksCurrent ? 'selected' : ''} onClick={() => setFlag('zeroAtmosphereTracksCurrent', true)}>Today&rsquo;s air</button><button className={!inputs.zeroAtmosphereTracksCurrent ? 'selected' : ''} onClick={() => setFlag('zeroAtmosphereTracksCurrent', false)}>Recorded</button></div></div>
@@ -450,7 +458,8 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           <div className="hero-top"><div><p className="eyebrow">FIRING SOLUTION · {inputs.rangeYd} YD</p><div className="solution-values" ref={solutionRef}><div><strong>{fmt(solution.target.elevationMil, 1)}</strong><span>MIL<br/><small>ELEVATION</small></span></div><div className="divider"/><div><strong>{fmt(Math.abs(solution.target.windageMil), 1)}</strong><span>MIL <i>{solution.target.windageMil >= 0 ? 'R' : 'L'}</i><br/><small>WINDAGE</small></span></div></div></div><div className="confidence" title={solution.confidenceNotes.length ? solution.confidenceNotes.join(' · ') : 'No accuracy penalties applied'}><span>{solution.confidence}%</span><small>MODEL CONF.</small></div></div>
           <div className="chart"><TrajectoryCanvas solution={solution} targetRange={inputs.rangeYd}/><div className="chart-labels"><span>0</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .25)}</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .5)}</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .75)}</span><span>{Math.max(inputs.rangeYd, 1000)} yd</span></div></div>
           <div className="impact-strip"><div><small>IMPACT VELOCITY</small><b>{fmt(solution.target.velocityFps)} <span>fps</span></b></div><div><small>IMPACT MACH</small><b>{fmt(solution.target.machNumber, 2)} <span>M</span></b></div><div><small>TIME OF FLIGHT</small><b>{fmt(solution.target.timeSec, 2)} <span>sec</span></b></div><div><small>MAX ORDINATE</small><b>{fmt(solution.maxOrdinateFt, 2)} <span>ft</span></b></div></div>
-          <div className="impact-strip"><div><small>WIND ONLY</small><b>{fmt(solution.target.windMil, 2)} <span>mil</span></b></div><div><small>SPIN DRIFT</small><b>{fmt(solution.target.spinDriftMil, 2)} <span>mil</span></b></div><div><small>CORIOLIS H</small><b>{fmt(solution.target.coriolisHorizontalMil, 2)} <span>mil</span></b></div><div><small>CORIOLIS V</small><b>{fmt(solution.target.coriolisVerticalMil, 2)} <span>mil</span></b></div></div>
+          <div className="impact-strip five"><div><small>WIND ONLY</small><b>{fmt(solution.target.windMil, 2)} <span>mil</span></b></div><div><small>AERO JUMP</small><b>{fmt(solution.target.aeroJumpMil, 2)} <span>mil</span></b></div><div><small>SPIN DRIFT</small><b>{fmt(solution.target.spinDriftMil, 2)} <span>mil</span></b></div><div><small>CORIOLIS H</small><b>{fmt(solution.target.coriolisHorizontalMil, 2)} <span>mil</span></b></div><div><small>CORIOLIS V</small><b>{fmt(solution.target.coriolisVerticalMil, 2)} <span>mil</span></b></div></div>
+          {solution.velocityCone && <div className="cone-note"><b>Vertical spread from velocity</b><span>&plusmn;{fmt(solution.velocityCone.oneSigmaIn, 1)} in at 1&sigma; · {fmt(solution.velocityCone.ninetyFiveIn, 1)} in tall band holds 95% of rounds · {fmt(solution.velocityCone.ninetyFiveMil, 2)} mil</span></div>}
         </div>
         {overTravel && <section className="warning-panel" role="status"><b>Scope travel</b><span>This solution needs {fmt(travelUsedMil, 1)} MIL but you recorded {fmt(inputs.opticTravelMil, 1)} MIL of usable elevation. Hold the difference, or fit a canted rail.</span></section>}
         <ShearAlert link={link}/>
