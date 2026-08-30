@@ -5,8 +5,18 @@ import { BallisticInputs, BallisticSolution, calculateBallistics, defaultInputs 
 
 type View = 'solver' | 'profiles' | 'sessions';
 type ReticleMode = 'hold' | 'dial';
-type TargetStyle = 'steel' | 'paper';
-type Session = { id: string; createdAt: string; inputs: BallisticInputs; elevation: number; windage: number };
+type TargetStyle = 'steel' | 'paper' | 'game';
+type ReticleFamily = 'mil-tree' | 'mil-crosshair' | 'bdc' | 'duplex' | 'red-dot';
+type OpticPreset = { id: string; name: string; detail: string; focalPlane: 'FFP' | 'SFP'; unit: 'MIL' | 'MOA'; clickValue: number; minMag: number; maxMag: number; reticle: ReticleFamily };
+type Session = { id: string; createdAt: string; inputs: BallisticInputs; opticId?: string; elevation: number; windage: number };
+
+const OPTIC_PRESETS: OpticPreset[] = [
+  { id: 'precision-tree', name: 'Precision FFP', detail: 'MIL tree · 5–25×', focalPlane: 'FFP', unit: 'MIL', clickValue: .1, minMag: 5, maxMag: 25, reticle: 'mil-tree' },
+  { id: 'precision-cross', name: 'Fine MIL FFP', detail: 'MIL crosshair · 3–18×', focalPlane: 'FFP', unit: 'MIL', clickValue: .1, minMag: 3, maxMag: 18, reticle: 'mil-crosshair' },
+  { id: 'hunting-duplex', name: 'Hunting SFP', detail: 'Duplex · 3–9×', focalPlane: 'SFP', unit: 'MOA', clickValue: .25, minMag: 3, maxMag: 9, reticle: 'duplex' },
+  { id: 'lpvo-bdc', name: 'LPVO BDC', detail: 'BDC ladder · 1–6×', focalPlane: 'SFP', unit: 'MOA', clickValue: .5, minMag: 1, maxMag: 6, reticle: 'bdc' },
+  { id: 'red-dot', name: 'Red Dot', detail: '2 MOA dot · fixed 1×', focalPlane: 'SFP', unit: 'MOA', clickValue: .5, minMag: 1, maxMag: 1, reticle: 'red-dot' },
+];
 
 const fmt = (value: number, digits = 0) => value.toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: digits });
 
@@ -40,7 +50,7 @@ function TrajectoryCanvas({ solution, targetRange }: { solution: BallisticSoluti
   return <canvas className="trajectory-canvas" ref={ref} aria-label="Calculated trajectory plot"/>;
 }
 
-function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa }: { solution: BallisticSolution; mode: ReticleMode; targetStyle: TargetStyle; magnification: number; targetSizeIn: number; dispersionMoa: number }) {
+function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa, optic }: { solution: BallisticSolution; mode: ReticleMode; targetStyle: TargetStyle; magnification: number; targetSizeIn: number; dispersionMoa: number; optic: OpticPreset }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current; if (!canvas) return;
@@ -49,35 +59,50 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
     const ctx = canvas.getContext('2d'); if (!ctx) return; ctx.scale(ratio, ratio);
     const w = box.width, h = box.height, cx = w / 2, cy = h / 2, radius = Math.min(w, h) * .475;
     ctx.fillStyle = '#030806'; ctx.fillRect(0, 0, w, h); ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
-    const sky = ctx.createLinearGradient(0, 0, 0, h); sky.addColorStop(0, '#47655d'); sky.addColorStop(.48, '#a2a28d'); sky.addColorStop(1, '#26372d'); ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#33463c'; ctx.beginPath(); ctx.moveTo(0, h * .56); ctx.lineTo(w * .18, h * .37); ctx.lineTo(w * .38, h * .53); ctx.lineTo(w * .62, h * .31); ctx.lineTo(w, h * .57); ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.fill();
-    ctx.fillStyle = '#1b2c24'; ctx.fillRect(0, h * .66, w, h * .34);
-    const visibleMilRadius = 10 * (12 / magnification); const milPx = radius / visibleMilRadius;
+    if (targetStyle === 'game') {
+      const woods = ctx.createLinearGradient(0, 0, 0, h); woods.addColorStop(0, '#30483f'); woods.addColorStop(.52, '#66776a'); woods.addColorStop(1, '#1b2d24'); ctx.fillStyle = woods; ctx.fillRect(0, 0, w, h); ctx.fillStyle = 'rgba(20,40,31,.72)';
+      for (let x = 10; x < w; x += 46) { ctx.fillRect(x, 0, 7, h * .72); ctx.beginPath(); ctx.moveTo(x - 30, h * .53); ctx.lineTo(x + 4, h * .12); ctx.lineTo(x + 38, h * .53); ctx.fill(); }
+      ctx.fillStyle = '#1a2b23'; ctx.fillRect(0, h * .7, w, h * .3);
+    } else {
+      const sky = ctx.createLinearGradient(0, 0, 0, h); sky.addColorStop(0, '#47655d'); sky.addColorStop(.48, '#a2a28d'); sky.addColorStop(1, '#26372d'); ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h); ctx.fillStyle = '#33463c'; ctx.beginPath(); ctx.moveTo(0, h * .56); ctx.lineTo(w * .18, h * .37); ctx.lineTo(w * .38, h * .53); ctx.lineTo(w * .62, h * .31); ctx.lineTo(w, h * .57); ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.fill(); ctx.fillStyle = '#1b2c24'; ctx.fillRect(0, h * .66, w, h * .34);
+    }
+    const visibleMilRadius = optic.reticle === 'red-dot' ? 35 : 10 * (optic.maxMag / Math.max(optic.minMag, magnification)); const milPx = radius / visibleMilRadius;
     const cueElevation = mode === 'hold' ? solution.target.elevationMil : 0; const cueWindage = mode === 'hold' ? solution.target.windageMil : 0;
     const rawX = cx + cueWindage * milPx; const rawY = cy + cueElevation * milPx; const rawDistance = Math.hypot(rawX - cx, rawY - cy); const cueLimited = rawDistance > radius - 28; const angle = Math.atan2(rawY - cy, rawX - cx); const distance = Math.min(rawDistance, radius - 28); const tx = cx + Math.cos(angle) * distance; const ty = cy + Math.sin(angle) * distance;
     const targetMil = targetSizeIn / Math.max(1, solution.target.rangeYd * 36) * 1000; const targetRadius = Math.max(7, targetMil * milPx / 2);
     if (targetStyle === 'steel') {
       ctx.strokeStyle = '#101915'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(tx, ty + targetRadius); ctx.lineTo(tx, Math.min(h, ty + targetRadius + 58)); ctx.stroke(); ctx.fillStyle = '#d8d1b8'; ctx.strokeStyle = '#282d27'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(tx, ty, targetRadius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    } else {
+    } else if (targetStyle === 'paper') {
       const side = targetRadius * 2.3; ctx.fillStyle = '#d8d1b8'; ctx.strokeStyle = '#282d27'; ctx.lineWidth = 2; ctx.fillRect(tx - side / 2, ty - side / 2, side, side); ctx.strokeRect(tx - side / 2, ty - side / 2, side, side); ctx.beginPath(); ctx.arc(tx, ty, targetRadius * .7, 0, Math.PI * 2); ctx.stroke(); ctx.beginPath(); ctx.arc(tx, ty, targetRadius * .32, 0, Math.PI * 2); ctx.stroke();
+    } else {
+      const bodyW = Math.max(34, targetRadius * 4.8), bodyH = bodyW * .45; ctx.fillStyle = '#1b201b'; ctx.strokeStyle = '#0a0f0c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(tx - bodyW * .1, ty, bodyW * .52, bodyH * .52, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.ellipse(tx + bodyW * .43, ty - bodyH * .37, bodyW * .16, bodyH * .28, -.25, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(tx - bodyW * .34, ty + bodyH * .28); ctx.lineTo(tx - bodyW * .36, ty + bodyH * 1.1); ctx.moveTo(tx + bodyW * .2, ty + bodyH * .25); ctx.lineTo(tx + bodyW * .25, ty + bodyH * 1.05); ctx.stroke(); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(tx + bodyW * .5, ty - bodyH * .6); ctx.lineTo(tx + bodyW * .58, ty - bodyH * 1.05); ctx.lineTo(tx + bodyW * .7, ty - bodyH * 1.25); ctx.moveTo(tx + bodyW * .58, ty - bodyH * 1.05); ctx.lineTo(tx + bodyW * .48, ty - bodyH * 1.3); ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(5,10,8,.82)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - 12, cy); ctx.moveTo(cx + 12, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - 12); ctx.moveTo(cx, cy + 12); ctx.lineTo(cx, cy + radius); ctx.stroke();
-    const tickLimit = Math.ceil(visibleMilRadius); for (let i = -tickLimit; i <= tickLimit; i++) { if (!i) continue; const size = i % 5 === 0 ? 9 : 5; ctx.beginPath(); ctx.moveTo(cx + i * milPx, cy - size); ctx.lineTo(cx + i * milPx, cy + size); ctx.moveTo(cx - size, cy + i * milPx); ctx.lineTo(cx + size, cy + i * milPx); ctx.stroke(); }
+    const reticleColor = 'rgba(5,10,8,.84)'; const tickPx = optic.focalPlane === 'FFP' ? milPx : radius / 10; ctx.strokeStyle = reticleColor;
+    if (optic.reticle === 'red-dot') { ctx.fillStyle = 'rgba(184,24,20,.92)'; ctx.shadowColor = '#ff3c32'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; }
+    else if (optic.reticle === 'duplex') { ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - radius * .36, cy); ctx.moveTo(cx + radius * .36, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - radius * .36); ctx.moveTo(cx, cy + radius * .36); ctx.lineTo(cx, cy + radius); ctx.stroke(); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius * .36, cy); ctx.lineTo(cx - 9, cy); ctx.moveTo(cx + 9, cy); ctx.lineTo(cx + radius * .36, cy); ctx.moveTo(cx, cy - radius * .36); ctx.lineTo(cx, cy - 9); ctx.moveTo(cx, cy + 9); ctx.lineTo(cx, cy + radius * .36); ctx.stroke(); }
+    else { ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - 10, cy); ctx.moveTo(cx + 10, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - 10); ctx.moveTo(cx, cy + 10); ctx.lineTo(cx, cy + radius); ctx.stroke(); const tickLimit = Math.min(30, Math.ceil(radius / tickPx)); for (let i = -tickLimit; i <= tickLimit; i++) { if (!i) continue; const size = i % 5 === 0 ? 9 : 5; ctx.beginPath(); ctx.moveTo(cx + i * tickPx, cy - size); ctx.lineTo(cx + i * tickPx, cy + size); if (optic.reticle !== 'bdc') { ctx.moveTo(cx - size, cy + i * tickPx); ctx.lineTo(cx + size, cy + i * tickPx); } ctx.stroke(); }
+      if (optic.reticle === 'mil-tree') { ctx.fillStyle = reticleColor; for (let row = 2; row <= 9; row++) for (let col = -row; col <= row; col += 2) { ctx.beginPath(); ctx.arc(cx + col * tickPx, cy + row * tickPx, 1.25, 0, Math.PI * 2); ctx.fill(); } }
+      if (optic.reticle === 'bdc') { for (let row = 1; row <= 5; row++) { const half = (6 - row) * tickPx * .42; ctx.beginPath(); ctx.moveTo(cx - half, cy + row * tickPx); ctx.lineTo(cx + half, cy + row * tickPx); ctx.stroke(); } }
+    }
     const dispersionPx = Math.max(8, dispersionMoa * .2909 * milPx); ctx.fillStyle = 'rgba(255,75,54,.08)'; ctx.strokeStyle = 'rgba(255,115,90,.45)'; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.arc(tx, ty, dispersionPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = 'rgba(255,64,50,.98)'; ctx.shadowColor = '#ff493b'; ctx.shadowBlur = 15; ctx.beginPath(); ctx.arc(tx, ty, 5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,100,82,.6)'; ctx.beginPath(); ctx.arc(tx, ty, 11, 0, Math.PI * 2); ctx.stroke();
     if (cueLimited) { ctx.fillStyle = '#ffbd78'; ctx.font = '700 9px Arial'; ctx.textAlign = 'center'; ctx.fillText('HOLD OUTSIDE VIEW', tx, Math.max(18, ty - 20)); }
     ctx.restore();
     const vignette = ctx.createRadialGradient(cx, cy, radius * .72, cx, cy, radius); vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.95)'); ctx.fillStyle = vignette; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#315047'; ctx.lineWidth = 2; ctx.stroke();
-  }, [solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa]);
+  }, [solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa, optic]);
   return <canvas ref={ref} className="reticle-canvas" aria-label="Simulated scope reticle showing calculated target placement"/>;
 }
 
-function Solver({ inputs, setInputs, solution, onSave }: { inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void }) {
+function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId }: { inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void }) {
+  const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const [reticleMode, setReticleMode] = useState<ReticleMode>('hold');
   const [targetStyle, setTargetStyle] = useState<TargetStyle>('steel');
   const [magnification, setMagnification] = useState(12);
   const [targetSizeIn, setTargetSizeIn] = useState(18);
   const [dispersionMoa, setDispersionMoa] = useState(1);
+  const opticFactor = optic.unit === 'MOA' ? 3.43775 : 1;
+  const opticElevation = solution.target.elevationMil * opticFactor;
+  const opticWindage = Math.abs(solution.target.windageMil * opticFactor);
   const set = (key: keyof BallisticInputs, value: number) => setInputs((current) => ({ ...current, [key]: Number.isFinite(value) ? value : 0 }));
   const exportCsv = () => {
     const header = 'range_yd,elevation_mil,windage_mil,velocity_fps,energy_ft_lb,time_sec,path_in';
@@ -99,7 +124,18 @@ function Solver({ inputs, setInputs, solution, onSave }: { inputs: BallisticInpu
         <section className="panel"><div className="panel-label">PROJECTILE & OPTIC</div><div className="field-grid environment-fields"><NumberInput label="Muzzle velocity" value={inputs.muzzleVelocityFps} unit="fps" onChange={(v) => set('muzzleVelocityFps', v)}/><NumberInput label="G7 BC" value={inputs.ballisticCoefficient} unit="G7" step={0.001} onChange={(v) => set('ballisticCoefficient', v)}/><NumberInput label="Bullet weight" value={inputs.bulletWeightGr} unit="gr" onChange={(v) => set('bulletWeightGr', v)}/><NumberInput label="Zero range" value={inputs.zeroRangeYd} unit="yd" onChange={(v) => set('zeroRangeYd', v)}/><NumberInput label="Sight height" value={inputs.sightHeightIn} unit="in" step={0.05} onChange={(v) => set('sightHeightIn', v)}/></div></section>
       </aside>
       <section className="solution-column">
-        <section className="panel reticle-panel"><div className="reticle-copy"><p className="eyebrow">SIMULATED RETICLE · {reticleMode.toUpperCase()} MODE</p><h2>{reticleMode === 'hold' ? 'Place the target on the illuminated cue.' : 'Dial the solution, then center the target.'}</h2><p>{reticleMode === 'hold' ? 'The center crosshair stays fixed. The red cue moves with the calculated elevation and wind hold.' : 'The illuminated cue returns to center while the required turret corrections remain visible below.'}</p><div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div><div className="reticle-readout"><span><small>{reticleMode === 'dial' ? 'DIAL ELEVATION' : 'VERTICAL HOLD'}</small><b>{fmt(solution.target.elevationMil, 1)} MIL ↑</b></span><span><small>{reticleMode === 'dial' ? 'DIAL WINDAGE' : 'WIND HOLD'}</small><b>{fmt(Math.abs(solution.target.windageMil), 1)} MIL {solution.target.windageMil >= 0 ? '→' : '←'}</b></span></div><details className="reticle-settings"><summary>Display setup</summary><div className="setting-row"><span>Target</span><div className="mini-buttons"><button className={targetStyle === 'steel' ? 'selected' : ''} onClick={() => setTargetStyle('steel')}>Steel</button><button className={targetStyle === 'paper' ? 'selected' : ''} onClick={() => setTargetStyle('paper')}>Paper</button></div></div><label>Magnification <b>{magnification}×</b><input type="range" min="4" max="24" step="1" value={magnification} onChange={(event) => setMagnification(Number(event.target.value))}/></label><div className="setting-pair"><NumberInput label="Target size" value={targetSizeIn} unit="in" min={4} max={48} onChange={setTargetSizeIn}/><NumberInput label="Precision ring" value={dispersionMoa} unit="MOA" min={0.1} max={5} step={0.1} onChange={setDispersionMoa}/></div></details></div><div className="scope-stage"><ReticleCanvas solution={solution} mode={reticleMode} targetStyle={targetStyle} magnification={magnification} targetSizeIn={targetSizeIn} dispersionMoa={dispersionMoa}/><div className="scope-hud"><span>{magnification}× · FFP</span><span>{targetSizeIn} IN {targetStyle.toUpperCase()}</span><span>{inputs.rangeYd} YD</span></div><span className="scope-caption">SIMULATION · NOT OPTIC-CALIBRATED</span></div></section>
+        <section className="panel reticle-panel">
+          <div className="reticle-copy">
+            <p className="eyebrow">SIMULATED RETICLE · {reticleMode.toUpperCase()} MODE</p>
+            <label className="optic-select"><span>OPTIC PROFILE</span><select value={opticId} onChange={(event) => { const next = OPTIC_PRESETS.find((preset) => preset.id === event.target.value) ?? OPTIC_PRESETS[0]; setOpticId(next.id); setMagnification(Math.round((next.minMag + next.maxMag) / 2)); }}>{OPTIC_PRESETS.map((preset) => <option value={preset.id} key={preset.id}>{preset.name} — {preset.detail}</option>)}</select><small>{optic.focalPlane} · {optic.clickValue} {optic.unit} clicks · {optic.reticle.replace('-', ' ')}</small></label>
+            <h2>{reticleMode === 'hold' ? 'Place the target on the illuminated cue.' : 'Dial the solution, then center the target.'}</h2>
+            <p>{reticleMode === 'hold' ? 'The center crosshair stays fixed. The red cue moves with the calculated elevation and wind hold.' : 'The illuminated cue returns to center while the required turret corrections remain visible below.'}</p>
+            <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
+            <div className="reticle-readout"><span><small>{reticleMode === 'dial' ? 'DIAL ELEVATION' : 'VERTICAL HOLD'}</small><b>{fmt(opticElevation, 1)} {optic.unit} ↑</b>{reticleMode === 'dial' && <em>{Math.round(opticElevation / optic.clickValue)} clicks</em>}</span><span><small>{reticleMode === 'dial' ? 'DIAL WINDAGE' : 'WIND HOLD'}</small><b>{fmt(opticWindage, 1)} {optic.unit} {solution.target.windageMil >= 0 ? '→' : '←'}</b>{reticleMode === 'dial' && <em>{Math.round(opticWindage / optic.clickValue)} clicks</em>}</span></div>
+            <details className="reticle-settings"><summary>Display setup</summary><div className="setting-row"><span>Target context</span><div className="mini-buttons"><button className={targetStyle === 'steel' ? 'selected' : ''} onClick={() => { setTargetStyle('steel'); setTargetSizeIn(18); }}>Steel</button><button className={targetStyle === 'paper' ? 'selected' : ''} onClick={() => { setTargetStyle('paper'); setTargetSizeIn(12); }}>Paper</button><button className={targetStyle === 'game' ? 'selected' : ''} onClick={() => { setTargetStyle('game'); setTargetSizeIn(36); }}>Field</button></div></div><label>Magnification <b>{magnification}×</b><input type="range" min={optic.minMag} max={optic.maxMag} step="1" value={magnification} disabled={optic.minMag === optic.maxMag} onChange={(event) => setMagnification(Number(event.target.value))}/></label><div className="setting-pair"><NumberInput label="Reference size" value={targetSizeIn} unit="in" min={4} max={60} onChange={setTargetSizeIn}/><NumberInput label="Precision ring" value={dispersionMoa} unit="MOA" min={0.1} max={5} step={0.1} onChange={setDispersionMoa}/></div></details>
+          </div>
+          <div className="scope-stage"><ReticleCanvas solution={solution} mode={reticleMode} targetStyle={targetStyle} magnification={magnification} targetSizeIn={targetSizeIn} dispersionMoa={dispersionMoa} optic={optic}/><div className="scope-hud"><span>{magnification}× · {optic.focalPlane}</span><span>{targetSizeIn} IN {targetStyle.toUpperCase()}</span><span>{inputs.rangeYd} YD</span></div><span className="scope-caption">{optic.name.toUpperCase()} · REPRESENTATIVE RETICLE</span></div>
+        </section>
         <div className="hero-solution panel">
           <div className="hero-top"><div><p className="eyebrow">FIRING SOLUTION · {inputs.rangeYd} YD</p><div className="solution-values"><div><strong>{fmt(solution.target.elevationMil, 1)}</strong><span>MIL<br/><small>ELEVATION</small></span></div><div className="divider"/><div><strong>{fmt(Math.abs(solution.target.windageMil), 1)}</strong><span>MIL <i>{solution.target.windageMil >= 0 ? 'R' : 'L'}</i><br/><small>WINDAGE</small></span></div></div></div><div className="confidence"><span>{solution.confidence}%</span><small>INPUT SCORE</small></div></div>
           <div className="chart"><TrajectoryCanvas solution={solution} targetRange={inputs.rangeYd}/><div className="chart-labels"><span>0</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .25)}</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .5)}</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .75)}</span><span>{Math.max(inputs.rangeYd, 1000)} yd</span></div></div>
@@ -129,19 +165,24 @@ function Sessions({ sessions, onLoad, onClear }: { sessions: Session[]; onLoad: 
 export default function Home() {
   const [view, setView] = useState<View>('solver');
   const [inputs, setInputs] = useState<BallisticInputs>(defaultInputs);
+  const [opticId, setOpticId] = useState(OPTIC_PRESETS[0].id);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [toast, setToast] = useState('');
   const storageReady = useRef(false);
   const solution = useMemo(() => calculateBallistics(inputs), [inputs]);
-  useEffect(() => { queueMicrotask(() => { try { const stored = localStorage.getItem('odin:sessions'); if (stored) setSessions(JSON.parse(stored)); const savedInputs = localStorage.getItem('odin:inputs'); if (savedInputs) setInputs(JSON.parse(savedInputs)); } catch {} finally { storageReady.current = true; } }); }, []);
+  useEffect(() => { queueMicrotask(() => { try { const stored = localStorage.getItem('odin:sessions'); if (stored) setSessions(JSON.parse(stored)); const savedInputs = localStorage.getItem('odin:inputs'); if (savedInputs) setInputs(JSON.parse(savedInputs)); const savedOptic = localStorage.getItem('odin:optic'); if (savedOptic && OPTIC_PRESETS.some((preset) => preset.id === savedOptic)) setOpticId(savedOptic); } catch {} finally { storageReady.current = true; } }); }, []);
   useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => undefined); }, []);
   useEffect(() => { if (storageReady.current) localStorage.setItem('odin:inputs', JSON.stringify(inputs)); }, [inputs]);
+  useEffect(() => { if (storageReady.current) localStorage.setItem('odin:optic', opticId); }, [opticId]);
   const persistSessions = (next: Session[]) => { setSessions(next); localStorage.setItem('odin:sessions', JSON.stringify(next)); };
-  const saveSession = () => { const next = [{ id: crypto.randomUUID(), createdAt: new Date().toISOString(), inputs, elevation: solution.target.elevationMil, windage: solution.target.windageMil }, ...sessions].slice(0, 30); persistSessions(next); setToast('Session saved on this device'); setTimeout(() => setToast(''), 2400); };
-  const loadSession = (session: Session) => { setInputs(session.inputs); setView('solver'); setToast('Saved inputs restored'); setTimeout(() => setToast(''), 2400); };
+  const saveSession = () => { const next = [{ id: crypto.randomUUID(), createdAt: new Date().toISOString(), inputs, opticId, elevation: solution.target.elevationMil, windage: solution.target.windageMil }, ...sessions].slice(0, 30); persistSessions(next); setToast('Session saved on this device'); setTimeout(() => setToast(''), 2400); };
+  const loadSession = (session: Session) => { setInputs(session.inputs); if (session.opticId) setOpticId(session.opticId); setView('solver'); setToast('Saved inputs restored'); setTimeout(() => setToast(''), 2400); };
+  const downloadBackup = () => { const payload = { product: 'ODIN Ballistics Lab', schemaVersion: 1, exportedAt: new Date().toISOString(), currentInputs: inputs, currentOpticId: opticId, sessions }; const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = `odin-backup-${new Date().toISOString().slice(0, 10)}.json`; link.click(); URL.revokeObjectURL(url); };
   return <main className="app-shell">
-    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><span className="brand-mark">O</span><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <span className="unit-chip">IMPERIAL</span></div></header>
-    {view === 'solver' && <Solver inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession}/>} {view === 'profiles' && <Profiles inputs={inputs} setInputs={setInputs} goSolver={() => setView('solver')}/>} {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>} 
+    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><span className="brand-mark">O</span><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
+    {view === 'solver' && <Solver inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId}/>}
+    {view === 'profiles' && <Profiles inputs={inputs} setInputs={setInputs} goSolver={() => setView('solver')}/>}
+    {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine v0.1 · Local-first preview</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>{toast && <div className="toast" role="status">✓ {toast}</div>}
   </main>;
 }
