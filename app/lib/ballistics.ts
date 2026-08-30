@@ -14,6 +14,7 @@
  */
 
 export type BallisticInputs = {
+  profileName: string;
   rangeYd: number;
   currentDialRangeYd: number;
   muzzleVelocityFps: number;
@@ -61,6 +62,12 @@ export type BallisticSolution = {
   speedOfSoundFps: number;
   stabilityFactor: number;
   maxOrdinateFt: number;
+  /**
+   * Reads any range off the integration that produced this solution. The turret reference
+   * needed a second full solve per keystroke before this existed, which doubled the cost of
+   * every drag of the range slider for one number.
+   */
+  pointAt: (rangeYd: number) => TrajectoryPoint;
   confidence: number;
   confidenceNotes: string[];
   warnings: string[];
@@ -114,6 +121,7 @@ function safe(value: number, min: number, max: number, fallback: number) {
 export function sanitizeInputs(inputs: BallisticInputs): BallisticInputs {
   return {
     ...inputs,
+    profileName: typeof inputs.profileName === 'string' && inputs.profileName.trim() ? inputs.profileName : 'Unnamed profile',
     rangeYd: safe(inputs.rangeYd, 0, MAX_RANGE_YD, 100),
     currentDialRangeYd: safe(inputs.currentDialRangeYd, 0, MAX_RANGE_YD, 100),
     muzzleVelocityFps: safe(inputs.muzzleVelocityFps, 300, 5000, 2700),
@@ -235,7 +243,7 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
 
   const targetRangeYd = inputs.rangeYd;
   const chartRangeYd = Math.max(targetRangeYd, 1000);
-  const samples = integrateFlight(inputs, densityRatio, Math.max(chartRangeYd, inputs.zeroRangeYd));
+  const samples = integrateFlight(inputs, densityRatio, Math.max(chartRangeYd, inputs.zeroRangeYd, inputs.currentDialRangeYd));
 
   const sightHeightFt = inputs.sightHeightIn / 12;
   // Improved rifleman's rule: only the drop term scales with the cosine of the incline.
@@ -328,6 +336,7 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
     target,
     table,
     trajectory,
+    pointAt,
     densityRatio,
     stationPressureInHg: stationInHg,
     speedOfSoundFps: soundFps,
@@ -362,6 +371,7 @@ export function trueMuzzleVelocity(inputs: BallisticInputs, observedRangeYd: num
 }
 
 export const defaultInputs: BallisticInputs = {
+  profileName: 'Atlas / 6.5 CM',
   rangeYd: 700,
   currentDialRangeYd: 100,
   muzzleVelocityFps: 2720,

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BallisticInputs, BallisticSolution, MAX_RANGE_YD, calculateBallistics, defaultInputs, trueMuzzleVelocity } from './lib/ballistics';
 
 type View = 'solver' | 'profiles' | 'sessions';
@@ -44,26 +44,47 @@ function safeWrite(key: string, value: string) {
  * Redraws on element resize as well as on data change. Sizing the backing store once on mount
  * left the canvas stretched after any viewport change or device rotation.
  */
-function useCanvasPainter(draw: (ctx: CanvasRenderingContext2D, width: number, height: number) => void, deps: unknown[]) {
+function useCanvasPainter(draw: (ctx: CanvasRenderingContext2D, width: number, height: number) => void) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const drawRef = useRef(draw);
+  const frame = useRef<number | null>(null);
+
+  const paint = useCallback(() => {
+    frame.current = null;
+    const canvas = ref.current;
+    if (!canvas) return;
+    const box = canvas.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) return;
+    const ratio = window.devicePixelRatio || 1;
+    const width = Math.round(box.width * ratio), height = Math.round(box.height * ratio);
+    // Assigning width/height reallocates the backing store and resets the context, so only do
+    // it when the element actually changed size rather than on every repaint.
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, box.width, box.height);
+    drawRef.current(ctx, box.width, box.height);
+  }, []);
+
+  /**
+   * Dragging the range slider fires a change per pixel. Painting synchronously in the effect
+   * meant two full canvas redraws per event, and rebuilding the ResizeObserver each time fired
+   * a third. Coalescing to one animation frame keeps the drag smooth.
+   */
+  const schedule = useCallback(() => {
+    if (frame.current === null) frame.current = requestAnimationFrame(paint);
+  }, [paint]);
+
+  useEffect(() => { drawRef.current = draw; schedule(); });
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    const paint = () => {
-      const box = canvas.getBoundingClientRect();
-      if (box.width < 2 || box.height < 2) return;
-      const ratio = window.devicePixelRatio || 1;
-      canvas.width = Math.round(box.width * ratio); canvas.height = Math.round(box.height * ratio);
-      const ctx = canvas.getContext('2d'); if (!ctx) return;
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      draw(ctx, box.width, box.height);
-    };
-    paint();
-    const observer = new ResizeObserver(paint);
+    const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
-    return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+    return () => { observer.disconnect(); if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null; } };
+  }, [schedule]);
+
   return ref;
 }
 
@@ -73,6 +94,13 @@ function useCanvasPainter(draw: (ctx: CanvasRenderingContext2D, width: number, h
  */
 function NumberInput({ label, value, unit, step = 1, min, max, onChange }: { label: string; value: number; unit: string; step?: number; min?: number; max?: number; onChange: (value: number) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [lastSeen, setLastSeen] = useState(value);
+  // Loading a profile or truing the velocity changes this field from outside. Without this the
+  // draft kept showing what the user had typed and the control looked stuck.
+  if (value !== lastSeen) {
+    setLastSeen(value);
+    if (draft !== null && Number(draft) !== value) setDraft(null);
+  }
   const inRange = (n: number) => (min === undefined || n >= min) && (max === undefined || n <= max);
   const handle = (raw: string) => {
     setDraft(raw);
@@ -104,7 +132,7 @@ function TrajectoryCanvas({ solution, targetRange }: { solution: BallisticSoluti
     points.forEach((point, index) => { const x = pad + point.rangeYd / span * (w - pad * 2); const y = 12 + (max - point.pathIn) / Math.max(1, max - min) * (h - pad - 16); if (index) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.stroke();
     const target = solution.target; const tx = pad + target.rangeYd / span * (w - pad * 2); const ty = 12 + (max - target.pathIn) / Math.max(1, max - min) * (h - pad - 16);
     ctx.shadowBlur = 0; ctx.fillStyle = '#ffad66'; ctx.beginPath(); ctx.arc(tx, ty, 4.5, 0, Math.PI * 2); ctx.fill();
-  }, [solution, targetRange]);
+  });
   return <canvas className="trajectory-canvas" ref={ref} aria-label="Calculated trajectory plot"/>;
 }
 
@@ -146,7 +174,7 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
     if (cueLimited) { ctx.fillStyle = '#ffbd78'; ctx.font = '700 9px Arial'; ctx.textAlign = 'center'; ctx.fillText('HOLD OUTSIDE VIEW', tx, Math.max(18, ty - 20)); }
     ctx.restore();
     const vignette = ctx.createRadialGradient(cx, cy, radius * .72, cx, cy, radius); vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.95)'); ctx.fillStyle = vignette; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#315047'; ctx.lineWidth = 2; ctx.stroke();
-  }, [solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa, optic]);
+  });
   return <canvas ref={ref} className="reticle-canvas" aria-label="Simulated scope reticle showing calculated target placement"/>;
 }
 
@@ -162,8 +190,8 @@ function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId }: { 
   // one, so the displayed value is always derived rather than trusted straight out of state.
   const activeMag = clampNum(magnification, optic.minMag, optic.maxMag);
   const currentDialRangeYd = clampNum(inputs.currentDialRangeYd ?? inputs.zeroRangeYd, 0, MAX_RANGE_YD);
-  const dialReference = useMemo(() => calculateBallistics({ ...inputs, rangeYd: currentDialRangeYd }), [inputs, currentDialRangeYd]);
-  const remainingElevationMil = solution.target.elevationMil - dialReference.target.elevationMil;
+  const dialReference = solution.pointAt(currentDialRangeYd);
+  const remainingElevationMil = solution.target.elevationMil - dialReference.elevationMil;
   const reticleSolution = useMemo(() => ({ ...solution, target: { ...solution.target, elevationMil: remainingElevationMil } }), [solution, remainingElevationMil]);
   const opticFactor = optic.unit === 'MOA' ? 3.43775 : 1;
   const opticElevation = Math.abs(remainingElevationMil * opticFactor);
@@ -183,17 +211,17 @@ function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId }: { 
   const overTravel = Math.abs(totalElevationMil) > optic.elevationTravelMil;
   const exportCsv = () => {
     const header = 'range_yd,total_elevation_mil,additional_from_current_dial_mil,windage_mil,wind_only_mil,spin_drift_mil,coriolis_horizontal_mil,coriolis_vertical_mil,velocity_fps,mach,energy_ft_lb,time_sec,path_in';
-    const lines = solution.table.map((p) => [p.rangeYd, p.elevationMil.toFixed(2), (p.elevationMil - dialReference.target.elevationMil).toFixed(2), p.windageMil.toFixed(2), p.windMil.toFixed(2), p.spinDriftMil.toFixed(3), p.coriolisHorizontalMil.toFixed(3), p.coriolisVerticalMil.toFixed(3), p.velocityFps.toFixed(0), p.machNumber.toFixed(2), p.energyFtLb.toFixed(0), p.timeSec.toFixed(3), p.pathIn.toFixed(1)].join(','));
+    const lines = solution.table.map((p) => [p.rangeYd, p.elevationMil.toFixed(2), (p.elevationMil - dialReference.elevationMil).toFixed(2), p.windageMil.toFixed(2), p.windMil.toFixed(2), p.spinDriftMil.toFixed(3), p.coriolisHorizontalMil.toFixed(3), p.coriolisVerticalMil.toFixed(3), p.velocityFps.toFixed(0), p.machNumber.toFixed(2), p.energyFtLb.toFixed(0), p.timeSec.toFixed(3), p.pathIn.toFixed(1)].join(','));
     downloadBlob(new Blob([[header, ...lines].join('\n')], { type: 'text/csv' }), `odin-range-card-${inputs.rangeYd}yd.csv`);
   };
   return <>
     <section className="workspace-heading">
-      <div><p className="eyebrow">LIVE SOLUTION</p><h1>Long-range solution</h1><p className="subtle">Atlas · 6.5 Creedmoor · 140 gr · G7 profile</p></div>
+      <div><p className="eyebrow">LIVE SOLUTION</p><h1>Long-range solution</h1><p className="subtle">{inputs.profileName} · {inputs.bulletWeightGr} gr · G7 {inputs.ballisticCoefficient} · {fmt(inputs.muzzleVelocityFps)} fps</p></div>
       <div className="heading-actions"><button className="secondary" onClick={onSave}>Save session</button><button className="primary" onClick={() => solutionRef.current?.scrollIntoView({ behavior: 'smooth' })}>View solution</button></div>
     </section>
     <div className="workspace">
       <aside className="input-column">
-        <section className="panel profile-card"><div className="panel-label">ACTIVE PROFILE <span className="verified">INPUT CHECK</span></div><h2>Atlas / 6.5 CM</h2><div className="profile-meta"><span>{inputs.bulletWeightGr} gr Hybrid</span><span>{fmt(inputs.muzzleVelocityFps)} fps</span><span>{inputs.sightHeightIn.toFixed(2)} in sight</span></div></section>
+        <section className="panel profile-card"><div className="panel-label">ACTIVE PROFILE <span className="verified">INPUT CHECK</span></div><h2>{inputs.profileName}</h2><div className="profile-meta"><span>{inputs.bulletWeightGr} gr</span><span>{fmt(inputs.muzzleVelocityFps)} fps</span><span>{inputs.sightHeightIn.toFixed(2)} in sight</span></div></section>
         <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Range <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><div className="field-grid"><NumberInput label="Incline" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/><NumberInput label="Wind from" value={inputs.windClock} unit="o’clock" min={0} max={12} step={0.5} onChange={(v) => set('windClock', v)}/></div></section>
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className="fresh">MANUAL</span></div><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p></section>
         <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div><p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
@@ -233,11 +261,11 @@ function Profiles({ inputs, setInputs, goSolver }: { inputs: BallisticInputs; se
   // Profiles carry the rifle and load only. Environment, wind, range, zero and turret state
   // belong to the shooter's current position and must survive a profile change.
   const presets: { name: string; detail: string; patch: Partial<BallisticInputs> }[] = [
-    { name: 'Atlas / 6.5 CM', detail: '140 gr · G7 0.326 · 2,720 fps', patch: { muzzleVelocityFps: 2720, ballisticCoefficient: .326, bulletWeightGr: 140, bulletDiameterIn: .264, bulletLengthIn: 1.35, twistRateIn: 8 } },
-    { name: 'Ridge / .308', detail: '175 gr · G7 0.243 · 2,600 fps', patch: { muzzleVelocityFps: 2600, ballisticCoefficient: .243, bulletWeightGr: 175, bulletDiameterIn: .308, bulletLengthIn: 1.24, twistRateIn: 10 } },
-    { name: 'Valkyrie / .300 PRC', detail: '225 gr · G7 0.391 · 2,850 fps', patch: { muzzleVelocityFps: 2850, ballisticCoefficient: .391, bulletWeightGr: 225, bulletDiameterIn: .308, bulletLengthIn: 1.60, twistRateIn: 9 } },
+    { name: 'Atlas / 6.5 CM', detail: '140 gr · G7 0.326 · 2,720 fps', patch: { profileName: 'Atlas / 6.5 CM', muzzleVelocityFps: 2720, ballisticCoefficient: .326, bulletWeightGr: 140, bulletDiameterIn: .264, bulletLengthIn: 1.35, twistRateIn: 8 } },
+    { name: 'Ridge / .308', detail: '175 gr · G7 0.243 · 2,600 fps', patch: { profileName: 'Ridge / .308', muzzleVelocityFps: 2600, ballisticCoefficient: .243, bulletWeightGr: 175, bulletDiameterIn: .308, bulletLengthIn: 1.24, twistRateIn: 10 } },
+    { name: 'Valkyrie / .300 PRC', detail: '225 gr · G7 0.391 · 2,850 fps', patch: { profileName: 'Valkyrie / .300 PRC', muzzleVelocityFps: 2850, ballisticCoefficient: .391, bulletWeightGr: 225, bulletDiameterIn: .308, bulletLengthIn: 1.60, twistRateIn: 9 } },
   ];
-  return <section className="library-view"><p className="eyebrow">PROFILE LIBRARY</p><h1>Known equipment, clean inputs.</h1><p className="subtle">Profiles are stored only on this device in this initial release.</p><div className="profile-library">{presets.map((profile, index) => <button key={profile.name} className="library-card" onClick={() => { setInputs((current) => ({ ...current, ...profile.patch })); goSolver(); }}><span className="profile-index">0{index + 1}</span><div><b>{profile.name}</b><small>{profile.detail}</small></div><span>Use profile →</span></button>)}</div><div className="profile-detail panel"><div className="panel-label">CURRENT WORKING PROFILE</div><div className="field-grid"><div><small>VELOCITY</small><b>{inputs.muzzleVelocityFps} fps</b></div><div><small>BALLISTIC COEFFICIENT</small><b>{inputs.ballisticCoefficient} G7</b></div><div><small>ZERO</small><b>{inputs.zeroRangeYd} yd</b></div><div><small>SIGHT HEIGHT</small><b>{inputs.sightHeightIn} in</b></div></div></div></section>;
+  return <section className="library-view"><p className="eyebrow">PROFILE LIBRARY</p><h1>Known equipment, clean inputs.</h1><p className="subtle">Profiles are stored only on this device in this initial release.</p><div className="profile-library">{presets.map((profile, index) => <button key={profile.name} className={`library-card ${inputs.profileName === profile.name ? 'selected' : ''}`} onClick={() => { setInputs((current) => ({ ...current, ...profile.patch })); goSolver(); }}><span className="profile-index">0{index + 1}</span><div><b>{profile.name}</b><small>{profile.detail}</small></div><span>{inputs.profileName === profile.name ? 'Active profile' : 'Use profile →'}</span></button>)}</div><div className="profile-detail panel"><div className="panel-label">CURRENT WORKING PROFILE <span className="verified">{inputs.profileName}</span></div><div className="field-grid"><div><small>VELOCITY</small><b>{inputs.muzzleVelocityFps} fps</b></div><div><small>BALLISTIC COEFFICIENT</small><b>{inputs.ballisticCoefficient} G7</b></div><div><small>ZERO</small><b>{inputs.zeroRangeYd} yd</b></div><div><small>SIGHT HEIGHT</small><b>{inputs.sightHeightIn} in</b></div></div></div></section>;
 }
 
 function Sessions({ sessions, onLoad, onClear }: { sessions: Session[]; onLoad: (session: Session) => void; onClear: () => void }) {

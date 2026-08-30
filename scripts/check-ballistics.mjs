@@ -119,7 +119,27 @@ near(solved, 2645, 5, 'truing should recover the velocity that produced the obse
 assert.equal(trueMuzzleVelocity(seaLevel, 800, -5), null, 'an observation no velocity can produce should return null'); checks++;
 
 /* ------------------------------------------------------------------ *
- * 7. Hostile inputs must never yield NaN
+ * 7. pointAt must agree with a dedicated solve at the same range.
+ * The turret reference reads off the main integration instead of solving twice,
+ * so the two paths have to stay identical.
+ * ------------------------------------------------------------------ */
+for (const dial of [0, 100, 337, 800, 1500]) {
+  const host = calculateBallistics({ ...seaLevel, rangeYd: 900, currentDialRangeYd: dial });
+  const direct = calculateBallistics({ ...seaLevel, rangeYd: dial, currentDialRangeYd: dial }).target;
+  const viaHost = host.pointAt(dial);
+  near(viaHost.elevationMil, direct.elevationMil, 1e-6, `pointAt elevation at ${dial} yd`);
+  near(viaHost.windageMil, direct.windageMil, 1e-6, `pointAt windage at ${dial} yd`);
+  near(viaHost.velocityFps, direct.velocityFps, 1e-6, `pointAt velocity at ${dial} yd`);
+}
+// A turret reference beyond the charted span must still be integrated.
+ok(Number.isFinite(calculateBallistics({ ...seaLevel, rangeYd: 300, currentDialRangeYd: 1800 }).pointAt(1800).elevationMil), 'pointAt reaches past the charted range');
+ok(calculateBallistics({ ...seaLevel, rangeYd: 300, currentDialRangeYd: 1800 }).pointAt(1800).elevationMil > 20, 'a far turret reference returns a real elevation, not a clamped one');
+
+// The profile name rides with the inputs so sessions and storage keep it.
+assert.equal(calculateBallistics({ ...seaLevel, profileName: 'Ridge / .308' }).target.rangeYd, seaLevel.rangeYd ?? 700, 'profile name does not disturb the solve'); checks++;
+
+/* ------------------------------------------------------------------ *
+ * 8. Hostile inputs must never yield NaN
  * ------------------------------------------------------------------ */
 const hostile = [
   ['zero muzzle velocity', { muzzleVelocityFps: 0 }],
@@ -139,7 +159,7 @@ for (const [name, patch] of hostile) {
 }
 
 /* ------------------------------------------------------------------ *
- * 8. Budget
+ * 9. Budget
  * ------------------------------------------------------------------ */
 const started = performance.now();
 for (let i = 0; i < 50; i++) calculateBallistics({ ...defaultInputs, rangeYd: MAX_RANGE_YD, windSpeedMph: i % 20 });
