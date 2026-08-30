@@ -45,6 +45,13 @@ export default defineConfig(async () => {
   const { cloudflare } = await import('@cloudflare/vite-plugin');
 
   return {
+    // Stamped into the bundle so an installed phone can show which build it is running, and so
+    // a stale offline copy is visibly stale rather than silently so.
+    define: {
+      __BUILD_STAMP__: JSON.stringify(
+        new Date().toISOString().slice(0, 16).replace('T', ' ') + 'Z',
+      ),
+    },
     css: { postcss: { plugins: [tailwindcss()] } },
     server: isCodexSeatbeltSandbox
       ? { watch: { useFsEvents: false, usePolling: true } }

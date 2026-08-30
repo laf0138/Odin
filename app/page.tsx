@@ -509,6 +509,7 @@ export default function Home() {
   const [catalogue, setCatalogue] = useState<Bullet[]>([]);
   const [customBullets, setCustomBullets] = useState<Bullet[]>([]);
   const [toast, setToast] = useState('');
+  const [updateReady, setUpdateReady] = useState(false);
   const storageReady = useRef(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const solution = useMemo(() => calculateBallistics(inputs), [inputs]);
@@ -530,7 +531,26 @@ export default function Home() {
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
   // Switching views kept the previous scroll offset, so the solver opened part-way down the page.
   useEffect(() => { window.scrollTo({ top: 0 }); }, [view]);
-  useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => undefined); }, []);
+  /**
+   * Installed on a phone, the app runs from cache and will happily keep running an old build
+   * forever. Register, re-check whenever the app is brought to the foreground, and say so out
+   * loud when a newer build takes over rather than leaving the shooter guessing.
+   */
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+    const announce = () => { if (hadController) setUpdateReady(true); };
+    const recheck = () => { navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => undefined); };
+    navigator.serviceWorker.addEventListener('controllerchange', announce);
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      navigator.serviceWorker.removeEventListener('controllerchange', announce);
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, []);
   // The catalogue is a static file rather than a bundled module so it can be swapped without a
   // rebuild. A failed fetch is not fatal: the picker simply shows whatever the user has added.
   useEffect(() => {
@@ -607,6 +627,7 @@ export default function Home() {
     {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
-    <footer><span>ODIN Engine v0.1 · Local-first preview</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>{toast && <div className="toast" role="status">✓ {toast}</div>}
+    <footer><span>ODIN Engine · build {__BUILD_STAMP__}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
+    {updateReady && <div className="toast update-toast" role="status">A newer build is installed. <button onClick={() => window.location.reload()}>Reload</button></div>}{toast && <div className="toast" role="status">✓ {toast}</div>}
   </main>;
 }
