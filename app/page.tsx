@@ -49,24 +49,13 @@ const OPTIC_PRESETS: OpticPreset[] = [
   { id: 'red-dot', name: 'Red Dot', detail: '2 MOA dot · fixed 1×', focalPlane: 'SFP', unit: 'MOA', clickValue: .5, minMag: 1, maxMag: 1, reticle: 'red-dot' },
 ];
 
-function OdinMark({ size = 30 }: { size?: number }) {
-  return <svg className="odin-mark" width={size} height={size} viewBox="0 0 64 64" role="img" aria-label="Odin">
-    <g fill="currentColor" fillRule="evenodd">
-      {/* wings: three bold feathers a side, swept up and out */}
-      <path d="M23 21 C17 17 10 12 2 8 c2 6 7 11 13 15 l-7-2 c3 4 8 7 13 9 l-3 1 c3 2 6 3 9 3 z"/>
-      <path d="M41 21 C47 17 54 12 62 8 c-2 6-7 11-13 15 l7-2 c-3 4-8 7-13 9 l3 1 c-3 2-6 3-9 3 z"/>
-      {/* helm and brow as one mass, eyes cut out by the even-odd rule */}
-      <path d="M32 4 c-10 0-17 8-17 17 v10 c0 3 2 5 4 6 h26 c2-1 4-3 4-6 v-10 c0-9-7-17-17-17 z
-               M20 27 c2-4 7-4 9 0 c-2 4-7 4-9 0 z
-               M35 27 c2-4 7-4 9 0 c-2 4-7 4-9 0 z"/>
-      {/* nasal guard bridging helm to beard */}
-      <path d="M28 31 h8 v11 l-4 5 -4-5 z"/>
-      {/* beard: one mass, carved rather than drawn in strands */}
-      <path d="M17 36 c-2 11 3 19 15 25 c12-6 17-14 15-25 c-2 7-5 12-8 14 c-1-5-3-9-7-11 c-4 2-6 6-7 11 c-3-2-6-7-8-14 z"/>
-    </g>
-    {/* brow gem, punched through in the page background colour */}
-    <path d="M32 9 l4 6 -4 6 -4-6 z" fill="#08130f"/>
-  </svg>;
+function OdinMark({ size = 34 }: { size?: number }) {
+  // The badge is raster artwork with a transparent ground, so it sits on the page rather than
+  // carrying its own panel of background colour. A plain img is deliberate: the asset is 128 px
+  // and precached by the service worker, so the optimiser would add a network hop offline for
+  // nothing, and next/image cannot run on a statically served field box anyway.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img className="odin-mark" src="/odin-mark.png" width={size} height={size} alt="" aria-hidden="true"/>;
 }
 
 const fmt = (value: number, digits = 0) => (Number.isFinite(value) ? value : 0).toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -614,7 +603,7 @@ export default function Home() {
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `odin-backup-${new Date().toISOString().slice(0, 10)}.json`);
   };
   return <main className="app-shell">
-    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={30}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
+    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
     {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}

@@ -19,6 +19,10 @@ export const metadata: Metadata = {
   manifest: '/manifest.webmanifest',
   applicationName: 'ODIN Ballistics Lab',
   appleWebApp: { capable: true, title: 'ODIN', statusBarStyle: 'black-translucent' },
+  icons: {
+    icon: [{ url: '/icon-32.png', sizes: '32x32', type: 'image/png' }, { url: '/icon-512.png', sizes: '512x512', type: 'image/png' }],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
   openGraph: {
     title: 'ODIN Ballistics Lab',
     description: 'Precision, made transparent.',

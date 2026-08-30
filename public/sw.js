@@ -1,5 +1,5 @@
-const CACHE = 'odin-shell-v2';
-const PRECACHE = ['/', '/manifest.webmanifest', '/favicon.svg', '/og.png', '/bullets.json'];
+const CACHE = 'odin-shell-v3';
+const PRECACHE = ['/', '/manifest.webmanifest', '/odin-mark.png', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/og.png', '/bullets.json'];
 // The bullet catalogue is meant to be edited and replaced, so it must not be trapped behind the
 // cache-first rule that serves the immutable app shell. Network first, cache as the offline copy.
 const NETWORK_FIRST = ['/bullets.json'];
