@@ -28,6 +28,18 @@ export type BallisticInputs = {
   sightHeightIn: number;
   /** Usable elevation above zero for the fitted scope, in mil. 0 means not measured. */
   opticTravelMil: number;
+  /** Air temperature at which muzzleVelocityFps was chronographed. */
+  muzzleVelocityRefTempF: number;
+  /** Propellant velocity sensitivity, fps per degree F. 0 disables the correction. */
+  powderSensitivityFpsPerF: number;
+  /** Measured propellant temperature. Ignored while powderTempTracksAir is set. */
+  powderTempF: number;
+  powderTempTracksAir: boolean;
+  /** Conditions in which the rifle was zeroed. Ignored while zeroAtmosphereTracksCurrent is set. */
+  zeroAtmosphereTracksCurrent: boolean;
+  zeroTemperatureF: number;
+  zeroPressureInHg: number;
+  zeroHumidityPct: number;
   temperatureF: number;
   stationPressureInHg: number;
   pressureIsStation: boolean;
@@ -62,6 +74,9 @@ export type BallisticSolution = {
   trajectory: TrajectoryPoint[];
   densityRatio: number;
   stationPressureInHg: number;
+  /** Muzzle velocity after the propellant-temperature correction. */
+  muzzleVelocityFps: number;
+  powderTempF: number;
   speedOfSoundFps: number;
   stabilityFactor: number;
   maxOrdinateFt: number;
@@ -137,6 +152,12 @@ export function sanitizeInputs(inputs: BallisticInputs): BallisticInputs {
     zeroRangeYd: safe(inputs.zeroRangeYd, 25, MAX_RANGE_YD, 100),
     sightHeightIn: safe(inputs.sightHeightIn, 0, 12, 1.5),
     opticTravelMil: safe(inputs.opticTravelMil, 0, 40, 0),
+    muzzleVelocityRefTempF: safe(inputs.muzzleVelocityRefTempF, -60, 140, 59),
+    powderSensitivityFpsPerF: safe(inputs.powderSensitivityFpsPerF, 0, 5, 0),
+    powderTempF: safe(inputs.powderTempF, -60, 160, 59),
+    zeroTemperatureF: safe(inputs.zeroTemperatureF, -60, 140, 59),
+    zeroPressureInHg: safe(inputs.zeroPressureInHg, 10, 35, 29.92),
+    zeroHumidityPct: safe(inputs.zeroHumidityPct, 0, 100, 0),
     temperatureF: safe(inputs.temperatureF, -60, 140, 59),
     stationPressureInHg: safe(inputs.stationPressureInHg, 10, 35, 29.92),
     humidityPct: safe(inputs.humidityPct, 0, 100, 0),
@@ -201,14 +222,14 @@ type FlightSample = { velocityFps: number; timeSec: number; dropIntegral: number
  * down: drag damps the vertical velocity too, and at 1,000 yd the naive form overstates drop
  * by roughly 20%. I1 and I2 therefore have to be accumulated inside the same integration.
  */
-function integrateFlight(inputs: BallisticInputs, densityRatio: number, maxRangeYd: number): FlightSample[] {
-  const soundFps = speedOfSoundFps(inputs.temperatureF);
+function integrateFlight(inputs: BallisticInputs, densityRatio: number, maxRangeYd: number, muzzleVelocityFps: number, temperatureF: number): FlightSample[] {
+  const soundFps = speedOfSoundFps(temperatureF);
   const k = DRAG_K * densityRatio / inputs.ballisticCoefficient;
   const dvdx = (v: number) => -k * dragCoefficientG7(v / soundFps) * v;
-  const samples: FlightSample[] = [{ velocityFps: inputs.muzzleVelocityFps, timeSec: 0, dropIntegral: 0 }];
+  const samples: FlightSample[] = [{ velocityFps: muzzleVelocityFps, timeSec: 0, dropIntegral: 0 }];
   const totalFt = Math.ceil(maxRangeYd * 3) + 3;
   const dx = INTEGRATION_STEP_FT;
-  let v = inputs.muzzleVelocityFps, t = 0, i1 = 0, i2 = 0;
+  let v = muzzleVelocityFps, t = 0, i1 = 0, i2 = 0;
   for (let ft = 0; ft < totalFt; ft++) {
     const a1 = dvdx(v), b1 = 1 / v, c1 = 1 / (v * v), d1 = i1;
     const v2 = Math.max(50, v + a1 * dx / 2), i1b = i1 + c1 * dx / 2;
@@ -246,14 +267,39 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   const soundFps = speedOfSoundFps(inputs.temperatureF);
   const stabilityFactor = millerStability(inputs, stationInHg);
 
+  /**
+   * Propellant burn rate tracks the temperature of the powder, not of the air around the
+   * shooter. Ammunition left to acclimate in a box reaches that box's temperature, which is
+   * why a measured case or box probe is a better input than the weather station reading.
+   * Typical single-base powders run about 1 to 2 fps per degree F.
+   */
+  const powderTempF = inputs.powderTempTracksAir ? inputs.temperatureF : inputs.powderTempF;
+  const velocityAt = (propellantTempF: number) =>
+    clamp(inputs.muzzleVelocityFps + inputs.powderSensitivityFpsPerF * (propellantTempF - inputs.muzzleVelocityRefTempF), 300, 5000);
+  const muzzleVelocityFps = velocityAt(powderTempF);
+
   const targetRangeYd = inputs.rangeYd;
   const chartRangeYd = Math.max(targetRangeYd, 1000);
-  const samples = integrateFlight(inputs, densityRatio, Math.max(chartRangeYd, inputs.zeroRangeYd, inputs.currentDialRangeYd));
+  const samples = integrateFlight(inputs, densityRatio, Math.max(chartRangeYd, inputs.zeroRangeYd, inputs.currentDialRangeYd), muzzleVelocityFps, inputs.temperatureF);
+
+  /**
+   * The bore angle is fixed by the rifle when it was zeroed, so it must be solved in the
+   * atmosphere of that day rather than today's. Zeroing indoors at a known temperature and
+   * pressure and recording it here is what makes a long-range solution repeatable across
+   * seasons; while zeroAtmosphereTracksCurrent is set the app behaves as before.
+   */
+  const zeroStationInHg = inputs.zeroAtmosphereTracksCurrent ? stationInHg : inputs.zeroPressureInHg;
+  const zeroDensityRatio = inputs.zeroAtmosphereTracksCurrent
+    ? densityRatio
+    : airDensityRatio({ ...inputs, temperatureF: inputs.zeroTemperatureF, humidityPct: inputs.zeroHumidityPct }, zeroStationInHg);
+  const zeroSamples = inputs.zeroAtmosphereTracksCurrent
+    ? samples
+    : integrateFlight(inputs, zeroDensityRatio, inputs.zeroRangeYd, velocityAt(inputs.zeroTemperatureF), inputs.zeroTemperatureF);
 
   const sightHeightFt = inputs.sightHeightIn / 12;
   // Improved rifleman's rule: only the drop term scales with the cosine of the incline.
   const gravity = G_FPS2 * Math.cos(inputs.inclineDeg * Math.PI / 180);
-  const zeroDrop = gravity * sampleAt(samples, inputs.zeroRangeYd).dropIntegral;
+  const zeroDrop = gravity * sampleAt(zeroSamples, inputs.zeroRangeYd).dropIntegral;
   const zeroFt = inputs.zeroRangeYd * 3;
   // The bore line is straight in space, so the launch angle is a slope in x.
   const tanPhi = zeroFt > 0 ? (sightHeightFt + zeroDrop) / zeroFt : 0;
@@ -276,7 +322,7 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
     const toMil = rangeFt > 0 ? 1000 / rangeFt : 0;
 
     const dropMil = -pathFt * toMil;
-    const windMil = crosswindFps * Math.max(0, t - rangeFt / inputs.muzzleVelocityFps) * toMil;
+    const windMil = crosswindFps * Math.max(0, t - rangeFt / muzzleVelocityFps) * toMil;
     // Litz: a right-hand twist drifts the bullet right, so the correction is to the left.
     const spinDriftMil = -twistSign * spinDriftScale * Math.pow(t, 1.83) * toMil;
     // Northern latitudes deflect the bullet right; firing east lifts it.
@@ -336,6 +382,9 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   if (inputs.windSpeedMph > 0 && inputs.windClock % 6 === 0) confidenceNotes.push('Pure head/tailwind: no crosswind component');
   if (targetRangeYd > 1200) { confidence -= 6; confidenceNotes.push('Beyond 1,200 yd, unverified against live fire'); }
   if (inputs.latitudeDeg === 0 && inputs.azimuthDeg === 0) confidenceNotes.push('Coriolis inactive: latitude and azimuth unset');
+  if (inputs.powderSensitivityFpsPerF === 0) confidenceNotes.push('Powder temperature sensitivity not characterised');
+  else if (Math.abs(muzzleVelocityFps - inputs.muzzleVelocityFps) >= 15) warnings.push(`Powder at ${powderTempF.toFixed(0)}°F shifts muzzle velocity to ${muzzleVelocityFps.toFixed(0)} fps from the ${inputs.muzzleVelocityRefTempF.toFixed(0)}°F reference.`);
+  if (inputs.zeroAtmosphereTracksCurrent) confidenceNotes.push('Zero assumed established in today\'s conditions');
 
   return {
     target,
@@ -344,6 +393,8 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
     pointAt,
     densityRatio,
     stationPressureInHg: stationInHg,
+    muzzleVelocityFps,
+    powderTempF,
     speedOfSoundFps: soundFps,
     stabilityFactor,
     maxOrdinateFt,
@@ -389,6 +440,14 @@ export const defaultInputs: BallisticInputs = {
   zeroRangeYd: 100,
   sightHeightIn: 2.1,
   opticTravelMil: 0,
+  muzzleVelocityRefTempF: 59,
+  powderSensitivityFpsPerF: 0,
+  powderTempF: 59,
+  powderTempTracksAir: true,
+  zeroAtmosphereTracksCurrent: true,
+  zeroTemperatureF: 68,
+  zeroPressureInHg: 29.92,
+  zeroHumidityPct: 40,
   temperatureF: 61,
   stationPressureInHg: 24.12,
   pressureIsStation: true,

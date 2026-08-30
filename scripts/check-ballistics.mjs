@@ -168,6 +168,41 @@ for (const [given, expected] of [[0, 0], [-5, 0], [NaN, 0], [25, 25], [999, 40]]
 }
 
 /* ------------------------------------------------------------------ *
+ * 8c. Propellant temperature. Powder tracks the ammo box, not the weather station,
+ * so the correction must key off the measured propellant temperature.
+ * ------------------------------------------------------------------ */
+const load = { ...seaLevel, rangeYd: 1000, muzzleVelocityFps: 2710, muzzleVelocityRefTempF: 70, powderSensitivityFpsPerF: 1.5 };
+assert.equal(calculateBallistics({ ...load, powderSensitivityFpsPerF: 0, temperatureF: 20, powderTempTracksAir: true }).muzzleVelocityFps, 2710, 'zero sensitivity disables the correction'); checks++;
+near(calculateBallistics({ ...load, powderTempTracksAir: true, temperatureF: 70 }).muzzleVelocityFps, 2710, 1e-9, 'at the reference temperature velocity is unchanged');
+near(calculateBallistics({ ...load, powderTempTracksAir: true, temperatureF: 20 }).muzzleVelocityFps, 2710 - 75, 1e-9, 'cold air, tracking: 50 F below reference costs 75 fps');
+near(calculateBallistics({ ...load, powderTempTracksAir: true, temperatureF: 110 }).muzzleVelocityFps, 2710 + 60, 1e-9, 'hot air, tracking: 40 F above reference adds 60 fps');
+// The whole point of a box probe: cold air, ammo kept warm.
+const coldAirWarmAmmo = calculateBallistics({ ...load, temperatureF: 20, powderTempTracksAir: false, powderTempF: 70 });
+near(coldAirWarmAmmo.muzzleVelocityFps, 2710, 1e-9, 'a measured 70 F propellant temperature overrides 20 F air');
+ok(coldAirWarmAmmo.target.elevationMil < calculateBallistics({ ...load, temperatureF: 20, powderTempTracksAir: true }).target.elevationMil,
+  'warm ammo in cold air needs less elevation than cold ammo in cold air');
+const shift = calculateBallistics({ ...load, temperatureF: 20, powderTempTracksAir: true }).target.elevationMil - calculateBallistics({ ...load, temperatureF: 70, powderTempTracksAir: true }).target.elevationMil;
+ok(shift > 0.2, `a 50 F powder swing is worth more than 0.2 mil at 1000 yd, got ${shift.toFixed(2)}`);
+ok(calculateBallistics({ ...load, powderTempTracksAir: true, temperatureF: -400 }).muzzleVelocityFps >= 300, 'velocity cannot be driven below the envelope');
+
+/* ------------------------------------------------------------------ *
+ * 8d. Zero atmosphere. The bore angle is fixed at zeroing, so a rifle zeroed
+ * indoors and shot in thin air must not be re-zeroed into today's conditions.
+ * ------------------------------------------------------------------ */
+const indoorZero = { ...seaLevel, rangeYd: 1000, zeroRangeYd: 100, zeroAtmosphereTracksCurrent: false, zeroTemperatureF: 68, zeroPressureInHg: 29.92, zeroHumidityPct: 40 };
+const tracking = calculateBallistics({ ...indoorZero, zeroAtmosphereTracksCurrent: true });
+const fixed = calculateBallistics(indoorZero);
+ok(Number.isFinite(fixed.target.elevationMil), 'a recorded zero atmosphere still solves');
+near(fixed.target.elevationMil, tracking.target.elevationMil, 0.15, 'at sea level the two agree closely');
+// Thin air at the firing point, zero still recorded at the indoor range.
+const thinFixed = calculateBallistics({ ...indoorZero, temperatureF: 20, stationPressureInHg: 24.12 });
+const thinTracking = calculateBallistics({ ...indoorZero, temperatureF: 20, stationPressureInHg: 24.12, zeroAtmosphereTracksCurrent: true });
+ok(Math.abs(thinFixed.target.elevationMil - thinTracking.target.elevationMil) > 0.001, 'zero atmosphere changes the solution when it differs from the firing point');
+ok(thinFixed.trajectory.every((p) => Object.values(p).every(Number.isFinite)), 'fixed-zero trajectory stays finite');
+// A 100 yd zero barely moves; the effect must not be wildly large either.
+ok(Math.abs(thinFixed.target.elevationMil - thinTracking.target.elevationMil) < 0.5, 'and the effect stays small for a 100 yd zero');
+
+/* ------------------------------------------------------------------ *
  * 9. Budget
  * ------------------------------------------------------------------ */
 const started = performance.now();
