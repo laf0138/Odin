@@ -327,6 +327,54 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
 }
 type LocationWeatherApi = ReturnType<typeof useLocationWeather>;
 
+/**
+ * Reads the device compass via DeviceOrientationEvent. iOS 13+ requires the
+ * permission request to originate from a user gesture, so start() must be
+ * called directly from an onClick handler — not from an effect.
+ */
+function useCompass(onLock: (heading: number) => void) {
+  const [status, setStatus] = useState<'idle' | 'active' | 'denied' | 'unavailable'>('idle');
+  const [heading, setHeading] = useState<number | null>(null);
+  const lockRef = useRef(onLock);
+  useEffect(() => { lockRef.current = onLock; });
+
+  const start = useCallback(async () => {
+    if (typeof DeviceOrientationEvent === 'undefined') { setStatus('unavailable'); return; }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const DOE = DeviceOrientationEvent as any;
+    if (typeof DOE.requestPermission === 'function') {
+      try {
+        const result = await DOE.requestPermission();
+        if (result !== 'granted') { setStatus('denied'); return; }
+      } catch { setStatus('denied'); return; }
+    }
+    setStatus('active');
+  }, []);
+
+  useEffect(() => {
+    if (status !== 'active') return;
+    const handler = (event: DeviceOrientationEvent) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const h = (event as any).webkitCompassHeading;
+      if (typeof h === 'number' && Number.isFinite(h)) setHeading(Math.round(h));
+    };
+    window.addEventListener('deviceorientation', handler, true);
+    return () => window.removeEventListener('deviceorientation', handler, true);
+  }, [status]);
+
+  const lock = useCallback(() => {
+    if (heading === null) return;
+    lockRef.current(heading);
+    setStatus('idle');
+    setHeading(null);
+  }, [heading]);
+
+  const cancel = useCallback(() => { setStatus('idle'); setHeading(null); }, []);
+
+  return { start, lock, cancel, heading, status };
+}
+type CompassApi = ReturnType<typeof useCompass>;
+
 function ShearAlert({ link }: { link: SensorLinkApi }) {
   if (!link.shear.shear) return null;
   return <section className="warning-panel" role="alert"><b>Wind shear</b><span>{fmt(link.shear.dropMph, 0)} mph collapse off a {fmt(link.shear.baselineMph, 0)} mph baseline with a {fmt(link.shear.pivotDeg, 0)}&deg; pivot in {fmt(link.shear.spanSec, 1)} s. Front boundary or microburst; hold your shot.</span></section>;
@@ -404,7 +452,7 @@ function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExpor
   </section>;
 }
 
-function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi }) {
+function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const [reticleMode, setReticleMode] = useState<ReticleMode>('hold');
   const [targetStyle, setTargetStyle] = useState<TargetStyle>('steel');
@@ -492,7 +540,13 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
         <section className="panel profile-card"><div className="panel-label">ACTIVE PROFILE <span className="verified">INPUT CHECK</span></div><h2>{inputs.profileName}</h2><div className="profile-meta"><span>{inputs.bulletWeightGr} gr</span><span>{fmt(inputs.muzzleVelocityFps)} fps</span><span>{inputs.sightHeightIn.toFixed(2)} in sight</span></div></section>
         <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Range <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><div className="field-grid"><NumberInput label="Incline" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/><NumberInput label="Wind from" value={inputs.windClock} unit="o’clock" min={0} max={12} step={0.5} onChange={(v) => set('windClock', v)}/></div></section>
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className={locationWeather.source ? 'verified' : 'fresh'}>{locationWeather.source === 'gps+weather' ? 'GPS + WEATHER' : locationWeather.source === 'gps-only' ? 'GPS' : 'MANUAL'}</span></div><button className="secondary" style={{width:'100%',marginBottom:10}} onClick={locationWeather.refresh} disabled={locationWeather.status === 'locating' || locationWeather.status === 'fetching'}>{locationWeather.status === 'locating' ? 'Locating…' : locationWeather.status === 'fetching' ? 'Fetching weather…' : '↓ Fill from GPS & weather'}</button><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p>{locationWeather.note && <p className="density-note">{locationWeather.note}</p>}</section>
-        <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div><p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
+        <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div>
+          {compass.status === 'active'
+            ? <div className="compass-active"><span className="compass-heading">{compass.heading !== null ? `${compass.heading}°` : '—'}</span><span className="compass-hint">Lay phone flat · point top edge at target</span><div className="setting-pair" style={{marginTop:10}}><button className="primary" onClick={compass.lock} disabled={compass.heading === null}>Lock {compass.heading !== null ? `${compass.heading}°` : ''}as azimuth</button><button className="secondary" onClick={compass.cancel}>Cancel</button></div></div>
+            : <button className="secondary" style={{width:'100%',marginTop:8}} onClick={compass.start}>Set azimuth from compass</button>}
+          {compass.status === 'denied' && <p className="density-note">Motion permission denied. Go to Settings → Privacy → Motion &amp; Fitness and allow ODIN, then try again.</p>}
+          {compass.status === 'unavailable' && <p className="density-note">Compass not available on this device — set azimuth manually.</p>}
+          <p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
         <section className="panel"><div className="panel-label">WIND</div><div className="wind-editor"><div className="wind-arrow" style={{transform:`rotate(${inputs.windClock * 30 + 90}deg)`}} title={`Wind from ${inputs.windClock} o’clock`}>→</div><NumberInput label="Speed" value={inputs.windSpeedMph} unit="mph" min={0} max={100} onChange={(v) => set('windSpeedMph', v)}/></div><p className="density-note">Clock position is where the wind comes FROM. The arrow shows where it pushes.</p></section>
       </aside>
       <section className="solution-column">
@@ -675,6 +729,7 @@ export default function Home() {
   }), []);
   const link = useSensorLink(applySensorReading);
   const locationWeather = useLocationWeather(inputs.azimuthDeg, (patch) => setInputs((current) => ({ ...current, ...patch })));
+  const compass = useCompass((heading) => setInputs((current) => ({ ...current, azimuthDeg: heading })));
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
@@ -688,7 +743,7 @@ export default function Home() {
   };
   return <main className="app-shell">
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
-    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather}/>}
+    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine · build {__BUILD_STAMP__}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
