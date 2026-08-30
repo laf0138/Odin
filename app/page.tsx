@@ -10,6 +10,29 @@ type ReticleFamily = 'mil-tree' | 'mil-crosshair' | 'bdc' | 'duplex' | 'red-dot'
 type OpticPreset = { id: string; name: string; detail: string; focalPlane: 'FFP' | 'SFP'; unit: 'MIL' | 'MOA'; clickValue: number; minMag: number; maxMag: number; reticle: ReticleFamily; elevationTravelMil: number };
 type Session = { id: string; createdAt: string; inputs: BallisticInputs; opticId?: string; elevation: number; windage: number };
 
+/**
+ * A profile is the rifle and its load: everything that stays true when you walk to a different
+ * firing point. Environment, wind, target range and turret state are deliberately excluded so
+ * loading a profile mid-string never discards the conditions you just measured.
+ */
+const PROFILE_FIELDS = ['profileName', 'muzzleVelocityFps', 'ballisticCoefficient', 'bulletWeightGr', 'bulletDiameterIn', 'bulletLengthIn', 'twistRateIn', 'sightHeightIn', 'zeroRangeYd'] as const;
+type ProfilePatch = Pick<BallisticInputs, typeof PROFILE_FIELDS[number]>;
+type Profile = { id: string; builtIn: boolean; patch: ProfilePatch };
+
+const profilePatchFrom = (inputs: BallisticInputs, name: string): ProfilePatch => {
+  const patch = {} as ProfilePatch;
+  for (const key of PROFILE_FIELDS) Object.assign(patch, { [key]: inputs[key] });
+  patch.profileName = name;
+  return patch;
+};
+const profileDetail = (patch: ProfilePatch) => `${patch.bulletWeightGr} gr · G7 ${patch.ballisticCoefficient} · ${patch.muzzleVelocityFps.toLocaleString('en-US')} fps · 1:${Math.abs(patch.twistRateIn)}`;
+
+const BUILTIN_PROFILES: Profile[] = [
+  { id: 'builtin-atlas', builtIn: true, patch: { profileName: 'Atlas / 6.5 CM', muzzleVelocityFps: 2720, ballisticCoefficient: .326, bulletWeightGr: 140, bulletDiameterIn: .264, bulletLengthIn: 1.35, twistRateIn: 8, sightHeightIn: 2.1, zeroRangeYd: 100 } },
+  { id: 'builtin-ridge', builtIn: true, patch: { profileName: 'Ridge / .308', muzzleVelocityFps: 2600, ballisticCoefficient: .243, bulletWeightGr: 175, bulletDiameterIn: .308, bulletLengthIn: 1.24, twistRateIn: 10, sightHeightIn: 1.9, zeroRangeYd: 100 } },
+  { id: 'builtin-valkyrie', builtIn: true, patch: { profileName: 'Valkyrie / .300 PRC', muzzleVelocityFps: 2850, ballisticCoefficient: .391, bulletWeightGr: 225, bulletDiameterIn: .308, bulletLengthIn: 1.60, twistRateIn: 9, sightHeightIn: 2.2, zeroRangeYd: 100 } },
+];
+
 const OPTIC_PRESETS: OpticPreset[] = [
   { id: 'precision-tree', name: 'Precision FFP', detail: 'MIL tree · 5–25×', focalPlane: 'FFP', unit: 'MIL', clickValue: .1, minMag: 5, maxMag: 25, reticle: 'mil-tree', elevationTravelMil: 25 },
   { id: 'precision-cross', name: 'Fine MIL FFP', detail: 'MIL crosshair · 3–18×', focalPlane: 'FFP', unit: 'MIL', clickValue: .1, minMag: 3, maxMag: 18, reticle: 'mil-crosshair', elevationTravelMil: 18 },
@@ -257,15 +280,39 @@ function Solver({ inputs, setInputs, solution, onSave, opticId, setOpticId }: { 
   </>;
 }
 
-function Profiles({ inputs, setInputs, goSolver }: { inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; goSolver: () => void }) {
-  // Profiles carry the rifle and load only. Environment, wind, range, zero and turret state
-  // belong to the shooter's current position and must survive a profile change.
-  const presets: { name: string; detail: string; patch: Partial<BallisticInputs> }[] = [
-    { name: 'Atlas / 6.5 CM', detail: '140 gr · G7 0.326 · 2,720 fps', patch: { profileName: 'Atlas / 6.5 CM', muzzleVelocityFps: 2720, ballisticCoefficient: .326, bulletWeightGr: 140, bulletDiameterIn: .264, bulletLengthIn: 1.35, twistRateIn: 8 } },
-    { name: 'Ridge / .308', detail: '175 gr · G7 0.243 · 2,600 fps', patch: { profileName: 'Ridge / .308', muzzleVelocityFps: 2600, ballisticCoefficient: .243, bulletWeightGr: 175, bulletDiameterIn: .308, bulletLengthIn: 1.24, twistRateIn: 10 } },
-    { name: 'Valkyrie / .300 PRC', detail: '225 gr · G7 0.391 · 2,850 fps', patch: { profileName: 'Valkyrie / .300 PRC', muzzleVelocityFps: 2850, ballisticCoefficient: .391, bulletWeightGr: 225, bulletDiameterIn: .308, bulletLengthIn: 1.60, twistRateIn: 9 } },
-  ];
-  return <section className="library-view"><p className="eyebrow">PROFILE LIBRARY</p><h1>Known equipment, clean inputs.</h1><p className="subtle">Profiles are stored only on this device in this initial release.</p><div className="profile-library">{presets.map((profile, index) => <button key={profile.name} className={`library-card ${inputs.profileName === profile.name ? 'selected' : ''}`} onClick={() => { setInputs((current) => ({ ...current, ...profile.patch })); goSolver(); }}><span className="profile-index">0{index + 1}</span><div><b>{profile.name}</b><small>{profile.detail}</small></div><span>{inputs.profileName === profile.name ? 'Active profile' : 'Use profile →'}</span></button>)}</div><div className="profile-detail panel"><div className="panel-label">CURRENT WORKING PROFILE <span className="verified">{inputs.profileName}</span></div><div className="field-grid"><div><small>VELOCITY</small><b>{inputs.muzzleVelocityFps} fps</b></div><div><small>BALLISTIC COEFFICIENT</small><b>{inputs.ballisticCoefficient} G7</b></div><div><small>ZERO</small><b>{inputs.zeroRangeYd} yd</b></div><div><small>SIGHT HEIGHT</small><b>{inputs.sightHeightIn} in</b></div></div></div></section>;
+function Profiles({ inputs, profiles, onApply, onSaveCurrent, onDelete }: { inputs: BallisticInputs; profiles: Profile[]; onApply: (patch: ProfilePatch) => void; onSaveCurrent: (name: string) => void; onDelete: (id: string) => void }) {
+  const [draftName, setDraftName] = useState('');
+  const trimmed = draftName.trim();
+  const existing = profiles.find((profile) => profile.patch.profileName.toLowerCase() === trimmed.toLowerCase());
+  const canSave = trimmed.length > 0 && !existing?.builtIn;
+  const save = () => { if (!canSave) return; onSaveCurrent(trimmed); setDraftName(''); };
+  return <section className="library-view">
+    <div className="library-title">
+      <div><p className="eyebrow">PROFILE LIBRARY</p><h1>Known equipment, clean inputs.</h1><p className="subtle">Profiles hold the rifle and load only. Environment, wind, range and turret state stay with your position.</p></div>
+    </div>
+    <div className="profile-new panel">
+      <div className="panel-label">SAVE CURRENT SETUP AS A PROFILE</div>
+      <p className="subtle">Captures {inputs.muzzleVelocityFps} fps · G7 {inputs.ballisticCoefficient} · {inputs.bulletWeightGr} gr · {inputs.bulletDiameterIn} in · {inputs.bulletLengthIn} in long · 1:{Math.abs(inputs.twistRateIn)} twist · {inputs.sightHeightIn} in sight · {inputs.zeroRangeYd} yd zero.</p>
+      <div className="profile-new-row">
+        <input aria-label="New profile name" placeholder="e.g. Match rifle / 6mm Dasher" value={draftName} maxLength={40} onChange={(event) => setDraftName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') save(); }}/>
+        <button className="primary" onClick={save} disabled={!canSave}>{existing && !existing.builtIn ? 'Overwrite' : 'Save profile'}</button>
+      </div>
+      {existing?.builtIn && <p className="density-note">That name belongs to a built-in profile. Choose another.</p>}
+    </div>
+    <div className="profile-library">{profiles.map((profile, index) => {
+      const active = inputs.profileName === profile.patch.profileName;
+      return <div key={profile.id} className={`library-card ${active ? 'selected' : ''}`}>
+        <span className="profile-index">{String(index + 1).padStart(2, '0')}</span>
+        <div><b>{profile.patch.profileName}</b><small>{profileDetail(profile.patch)}</small></div>
+        <div className="profile-card-actions">
+          <button className="secondary" onClick={() => onApply(profile.patch)}>{active ? 'Reload' : 'Use profile →'}</button>
+          {!profile.builtIn && <button className="secondary danger" aria-label={`Delete ${profile.patch.profileName}`} onClick={() => { if (window.confirm(`Delete the profile "${profile.patch.profileName}"?`)) onDelete(profile.id); }}>Delete</button>}
+        </div>
+        {profile.builtIn && <span className="profile-badge">BUILT-IN</span>}
+      </div>;
+    })}</div>
+    <div className="profile-detail panel"><div className="panel-label">CURRENT WORKING PROFILE <span className="verified">{inputs.profileName}</span></div><div className="field-grid"><div><small>VELOCITY</small><b>{inputs.muzzleVelocityFps} fps</b></div><div><small>BALLISTIC COEFFICIENT</small><b>{inputs.ballisticCoefficient} G7</b></div><div><small>ZERO</small><b>{inputs.zeroRangeYd} yd</b></div><div><small>SIGHT HEIGHT</small><b>{inputs.sightHeightIn} in</b></div></div></div>
+  </section>;
 }
 
 function Sessions({ sessions, onLoad, onClear }: { sessions: Session[]; onLoad: (session: Session) => void; onClear: () => void }) {
@@ -278,6 +325,7 @@ export default function Home() {
   const [inputs, setInputs] = useState<BallisticInputs>(defaultInputs);
   const [opticId, setOpticId] = useState(OPTIC_PRESETS[0].id);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [userProfiles, setUserProfiles] = useState<Profile[]>([]);
   const [toast, setToast] = useState('');
   const storageReady = useRef(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -291,26 +339,40 @@ export default function Home() {
       if (savedInputs) setInputs({ ...defaultInputs, ...JSON.parse(savedInputs) });
       const savedOptic = localStorage.getItem('odin:optic');
       if (savedOptic && OPTIC_PRESETS.some((preset) => preset.id === savedOptic)) setOpticId(savedOptic);
+      const savedProfiles = localStorage.getItem('odin:profiles');
+      if (savedProfiles) { const parsed = JSON.parse(savedProfiles); if (Array.isArray(parsed)) setUserProfiles(parsed.filter((entry) => entry && entry.patch && typeof entry.patch.profileName === 'string').map((entry) => ({ ...entry, builtIn: false }))); }
     } catch {} finally { storageReady.current = true; }
   }); }, []);
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+  // Switching views kept the previous scroll offset, so the solver opened part-way down the page.
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [view]);
   useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => undefined); }, []);
   useEffect(() => { if (storageReady.current) safeWrite('odin:inputs', JSON.stringify(inputs)); }, [inputs]);
   useEffect(() => { if (storageReady.current) safeWrite('odin:optic', opticId); }, [opticId]);
   const persistSessions = (next: Session[]) => { setSessions(next); return safeWrite('odin:sessions', JSON.stringify(next)); };
+  const allProfiles = useMemo(() => [...BUILTIN_PROFILES, ...userProfiles], [userProfiles]);
+  const persistProfiles = (next: Profile[]) => { setUserProfiles(next); return safeWrite('odin:profiles', JSON.stringify(next)); };
+  const saveCurrentProfile = (name: string) => {
+    const patch = profilePatchFrom(inputs, name);
+    const next = [...userProfiles.filter((profile) => profile.patch.profileName.toLowerCase() !== name.toLowerCase()), { id: newId(), builtIn: false, patch }];
+    setInputs((current) => ({ ...current, profileName: name }));
+    flash(persistProfiles(next) ? `Saved “${name}”` : 'Profile held in memory — device storage unavailable');
+  };
+  const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
+  const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
     const next = [{ id: newId(), createdAt: new Date().toISOString(), inputs, opticId, elevation: solution.target.elevationMil, windage: solution.target.windageMil }, ...sessions].slice(0, 30);
     flash(persistSessions(next) ? 'Session saved on this device' : 'Session held in memory — device storage unavailable');
   };
   const loadSession = (session: Session) => { setInputs({ ...defaultInputs, ...session.inputs }); if (session.opticId) setOpticId(session.opticId); setView('solver'); flash('Saved inputs restored'); };
   const downloadBackup = () => {
-    const payload = { product: 'ODIN Ballistics Lab', schemaVersion: 1, exportedAt: new Date().toISOString(), currentInputs: inputs, currentOpticId: opticId, sessions };
+    const payload = { product: 'ODIN Ballistics Lab', schemaVersion: 2, exportedAt: new Date().toISOString(), currentInputs: inputs, currentOpticId: opticId, profiles: userProfiles, sessions };
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `odin-backup-${new Date().toISOString().slice(0, 10)}.json`);
   };
   return <main className="app-shell">
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><span className="brand-mark">O</span><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
     {view === 'solver' && <Solver inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId}/>}
-    {view === 'profiles' && <Profiles inputs={inputs} setInputs={setInputs} goSolver={() => setView('solver')}/>}
+    {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine v0.1 · Local-first preview</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>{toast && <div className="toast" role="status">✓ {toast}</div>}
   </main>;
