@@ -26,6 +26,8 @@ export type BallisticInputs = {
   twistRateIn: number;
   zeroRangeYd: number;
   sightHeightIn: number;
+  /** Usable elevation above zero for the fitted scope, in mil. 0 means not measured. */
+  opticTravelMil: number;
   temperatureF: number;
   stationPressureInHg: number;
   pressureIsStation: boolean;
@@ -134,6 +136,7 @@ export function sanitizeInputs(inputs: BallisticInputs): BallisticInputs {
     twistRateIn: safe(inputs.twistRateIn, -40, 40, 10),
     zeroRangeYd: safe(inputs.zeroRangeYd, 25, MAX_RANGE_YD, 100),
     sightHeightIn: safe(inputs.sightHeightIn, 0, 12, 1.5),
+    opticTravelMil: safe(inputs.opticTravelMil, 0, 40, 0),
     temperatureF: safe(inputs.temperatureF, -60, 140, 59),
     stationPressureInHg: safe(inputs.stationPressureInHg, 10, 35, 29.92),
     humidityPct: safe(inputs.humidityPct, 0, 100, 0),
@@ -385,6 +388,7 @@ export const defaultInputs: BallisticInputs = {
   twistRateIn: 8,
   zeroRangeYd: 100,
   sightHeightIn: 2.1,
+  opticTravelMil: 0,
   temperatureF: 61,
   stationPressureInHg: 24.12,
   pressureIsStation: true,

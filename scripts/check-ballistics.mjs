@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { MAX_RANGE_YD, calculateBallistics, defaultInputs, speedOfSoundFps, trueMuzzleVelocity } from '../app/lib/ballistics.ts';
+import { MAX_RANGE_YD, calculateBallistics, defaultInputs, sanitizeInputs, speedOfSoundFps, trueMuzzleVelocity } from '../app/lib/ballistics.ts';
 
 let checks = 0;
 const ok = (condition, message) => { assert.ok(condition, message); checks++; };
@@ -156,6 +156,15 @@ for (const [name, patch] of hostile) {
   const s = calculateBallistics({ ...defaultInputs, ...patch });
   ok(s.trajectory.every((p) => Object.values(p).every(Number.isFinite)), `${name}: trajectory stays finite`);
   ok([s.densityRatio, s.maxOrdinateFt, s.confidence, s.stabilityFactor, s.stationPressureInHg].every(Number.isFinite), `${name}: solution scalars stay finite`);
+}
+
+/* ------------------------------------------------------------------ *
+ * 8b. Scope travel is measured, never assumed. Zero means "not recorded" and must
+ * stay zero rather than being clamped up into a figure that would drive a warning.
+ * ------------------------------------------------------------------ */
+assert.equal(calculateBallistics({ ...seaLevel, opticTravelMil: 0 }).target.rangeYd, seaLevel.rangeYd ?? 700, 'unset travel does not disturb the solve'); checks++;
+for (const [given, expected] of [[0, 0], [-5, 0], [NaN, 0], [25, 25], [999, 40]]) {
+  assert.equal(sanitizeInputs({ ...seaLevel, opticTravelMil: given }).opticTravelMil, expected, `travel ${given} sanitizes to ${expected}`); checks++;
 }
 
 /* ------------------------------------------------------------------ *
