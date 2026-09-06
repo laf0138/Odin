@@ -358,7 +358,7 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
             const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(4)}&longitude=${longitude.toFixed(4)}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&timezone=auto`;
             const res = await fetch(url);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const c = (await res.json()).current ?? {};
+            const c = ((await res.json()) as Record<string, unknown>)['current'] as Record<string, number | null> ?? {};
             if (c.temperature_2m != null) patch.temperatureF = Math.round(c.temperature_2m * 10) / 10;
             if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
             if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
