@@ -1,13 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { BallisticInputs, BallisticSolution, MAX_RANGE_YD, calculateBallistics, defaultInputs, trueMuzzleVelocity } from './lib/ballistics';
 import { Bullet, bulletDisplayName, bulletKey, bulletLabel, manufacturersOf, matchesCaliber, mergeBullets, parseBullets } from './lib/bullets';
 import { SensorReading, clockFromBearing, detectWindShear, parseSensorPayload, trimSamples } from './lib/sensors';
 
 type View = 'solver' | 'setup' | 'card' | 'profiles' | 'sessions';
 type ReticleMode = 'hold' | 'dial';
-type TargetStyle = 'steel' | 'paper' | 'game';
+type TargetStyle = 'steel' | 'paper' | 'game' | 'comp';
 type ReticleFamily = 'mil-tree' | 'mil-crosshair' | 'bdc' | 'duplex' | 'red-dot';
 type OpticPreset = { id: string; name: string; detail: string; focalPlane: 'FFP' | 'SFP'; unit: 'MIL' | 'MOA'; clickValue: number; minMag: number; maxMag: number; reticle: ReticleFamily };
 type Session = { id: string; createdAt: string; inputs: BallisticInputs; opticId?: string; elevation: number; windage: number };
@@ -48,6 +48,50 @@ const OPTIC_PRESETS: OpticPreset[] = [
   { id: 'lpvo-bdc', name: 'LPVO BDC', detail: 'BDC ladder · 1–6×', focalPlane: 'SFP', unit: 'MOA', clickValue: .5, minMag: 1, maxMag: 6, reticle: 'bdc' },
   { id: 'red-dot', name: 'Red Dot', detail: '2 MOA dot · fixed 1×', focalPlane: 'SFP', unit: 'MOA', clickValue: .5, minMag: 1, maxMag: 1, reticle: 'red-dot' },
 ];
+
+// --- Target SVG silhouettes ---
+const ELK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -20 210 250"><rect x="34" y="158" width="13" height="64" rx="5" fill="#111"/><rect x="54" y="160" width="13" height="62" rx="5" fill="#111"/><rect x="110" y="160" width="13" height="64" rx="5" fill="#111"/><rect x="130" y="162" width="13" height="62" rx="5" fill="#111"/><ellipse cx="82" cy="128" rx="70" ry="42" fill="#111" transform="rotate(-6 82 128)"/><ellipse cx="132" cy="90" rx="27" ry="19" fill="#111" transform="rotate(-15 132 90)"/><polygon points="118,112 144,104 160,48 136,40" fill="#111"/><ellipse cx="166" cy="46" rx="23" ry="14" fill="#111" transform="rotate(8 166 46)"/><ellipse cx="186" cy="54" rx="15" ry="9" fill="#111"/><path d="M 156 32 Q 148 12 128 4 Q 108 -4 90 -2 Q 74 2 66 14" fill="none" stroke="#111" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><line x1="146" y1="16" x2="142" y2="-4" stroke="#111" stroke-width="7" stroke-linecap="round"/><line x1="124" y1="6" x2="120" y2="-12" stroke="#111" stroke-width="7" stroke-linecap="round"/><line x1="102" y1="2" x2="98" y2="-16" stroke="#111" stroke-width="6" stroke-linecap="round"/><line x1="80" y1="6" x2="74" y2="-10" stroke="#111" stroke-width="6" stroke-linecap="round"/><line x1="68" y1="16" x2="60" y2="4" stroke="#111" stroke-width="5" stroke-linecap="round"/><path d="M 164 30 Q 170 12 182 4 Q 194 -2 200 8" fill="none" stroke="#111" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><line x1="174" y1="14" x2="176" y2="-2" stroke="#111" stroke-width="5" stroke-linecap="round"/><line x1="188" y1="6" x2="192" y2="-8" stroke="#111" stroke-width="4" stroke-linecap="round"/></svg>`;
+
+const PAPER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 200"><rect width="120" height="200" rx="3" fill="#d5c9a2" stroke="#3a3020" stroke-width="2"/><ellipse cx="60" cy="28" rx="17" ry="19" fill="#2a2218"/><path d="M 44 44 C 30 52 18 68 16 92 L 16 162 L 104 162 L 104 92 C 102 68 90 52 76 44 C 72 56 66 62 60 62 C 54 62 48 56 44 44 Z" fill="#2a2218"/><rect x="36" y="158" width="19" height="38" rx="4" fill="#2a2218"/><rect x="65" y="158" width="19" height="38" rx="4" fill="#2a2218"/><ellipse cx="60" cy="108" rx="34" ry="46" fill="none" stroke="#2a2218" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="26" ry="35" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="18" ry="24" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="11" ry="15" fill="none" stroke="#1a120a" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="5" ry="7" fill="none" stroke="#1a120a" stroke-width="1.8"/><text x="96" y="78" font-size="9" fill="#2a2218" font-family="Arial">6</text><text x="88" y="90" font-size="9" fill="#2a2218" font-family="Arial">7</text><text x="80" y="100" font-size="9" fill="#2a2218" font-family="Arial">8</text><text x="72" y="110" font-size="9" fill="#1a120a" font-family="Arial" font-weight="bold">9</text><text x="65" y="112" font-size="8" fill="#1a120a" font-family="Arial" font-weight="bold">10</text></svg>`;
+
+const COMP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160"><rect x="90" y="52" width="108" height="9" rx="4" fill="#111"/><line x1="152" y1="61" x2="142" y2="86" stroke="#111" stroke-width="6" stroke-linecap="round"/><line x1="152" y1="61" x2="162" y2="86" stroke="#111" stroke-width="6" stroke-linecap="round"/><ellipse cx="62" cy="76" rx="36" ry="44" fill="#111" transform="rotate(-12 62 76)"/><ellipse cx="84" cy="36" rx="18" ry="17" fill="#111"/><ellipse cx="90" cy="62" rx="26" ry="10" fill="#111" transform="rotate(-8 90 62)"/><ellipse cx="36" cy="120" rx="30" ry="18" fill="#111" transform="rotate(18 36 120)"/><ellipse cx="72" cy="140" rx="36" ry="13" fill="#111"/></svg>`;
+
+const _svgCache: Record<string, HTMLImageElement | null> = {};
+const _svgQueue: Record<string, (() => void)[]> = {};
+function loadSvg(key: string, svg: string, onLoad: () => void) {
+  if (_svgCache[key]) { onLoad(); return; }
+  if (!_svgQueue[key]) {
+    _svgQueue[key] = [onLoad];
+    const img = new Image();
+    img.onload = () => { _svgCache[key] = img; (_svgQueue[key] ?? []).forEach(f => f()); delete _svgQueue[key]; };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  } else { _svgQueue[key].push(onLoad); }
+}
+
+/** SVG compass rose: arrow tail at the FROM clock position, tip toward center. */
+function WindRose({ windClock, windSpeedMph }: { windClock: number; windSpeedMph: number }) {
+  const cx = 28, cy = 28, r = 20;
+  const rad = ((windClock / 12) * 360 - 90) * Math.PI / 180;
+  const fx = cx + r * Math.cos(rad), fy = cy + r * Math.sin(rad);
+  const dx = cx - fx, dy = cy - fy, len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len, uy = dy / len;
+  const ax = cx - ux * 5, ay = cy - uy * 5;
+  const hasWind = windSpeedMph > 0;
+  return (
+    <svg width="56" height="56" viewBox="0 0 56 56" style={{flex:'none',display:'block'}}>
+      <circle cx={cx} cy={cy} r={r} fill="rgba(8,19,15,.7)" stroke="var(--line)" strokeWidth="1.5"/>
+      <text x={cx} y={9} textAnchor="middle" fontSize="8" fontWeight="700" fill="var(--muted)">N</text>
+      <text x={cx} y={51} textAnchor="middle" fontSize="7" fill="#334d44">S</text>
+      <text x={9} y={31} textAnchor="middle" fontSize="7" fill="#334d44">W</text>
+      <text x={49} y={31} textAnchor="middle" fontSize="7" fill="#334d44">E</text>
+      {hasWind ? <>
+        <circle cx={fx} cy={fy} r="3" fill="var(--accent)" opacity=".6"/>
+        <line x1={fx} y1={fy} x2={ax} y2={ay} stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round"/>
+        <polygon points={`${ax},${ay} ${ax-uy*4-ux*5},${ay+ux*4-uy*5} ${ax+uy*4-ux*5},${ay-ux*4-uy*5}`} fill="var(--accent)"/>
+      </> : <circle cx={cx} cy={cy} r="3" fill="var(--muted)" opacity=".5"/>}
+    </svg>
+  );
+}
 
 function OdinMark({ size = 34 }: { size?: number }) {
   // The badge is raster artwork with a transparent ground, so it sits on the page rather than
@@ -178,15 +222,22 @@ function TrajectoryCanvas({ solution, targetRange }: { solution: BallisticSoluti
 
 function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa, optic = OPTIC_PRESETS[0] }: { solution: BallisticSolution; mode: ReticleMode; targetStyle: TargetStyle; magnification: number; targetSizeIn: number; dispersionMoa: number; optic?: OpticPreset }) {
   const coneSigmaMil = solution.velocityCone?.oneSigmaMil ?? 0;
+  const [, forceRepaint] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    loadSvg('elk', ELK_SVG, forceRepaint);
+    loadSvg('paper', PAPER_SVG, forceRepaint);
+    loadSvg('comp', COMP_SVG, forceRepaint);
+  }, []);
   const ref = useCanvasPainter((ctx, w, h) => {
-    const cx = w / 2, cy = h / 2, radius = Math.min(w, h) * .475;
+    const cx = w / 2, cy = h / 2, radius = Math.min(w, h) * .49;
     ctx.fillStyle = '#030806'; ctx.fillRect(0, 0, w, h); ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
     if (targetStyle === 'game') {
-      const woods = ctx.createLinearGradient(0, 0, 0, h); woods.addColorStop(0, '#30483f'); woods.addColorStop(.52, '#66776a'); woods.addColorStop(1, '#1b2d24'); ctx.fillStyle = woods; ctx.fillRect(0, 0, w, h); ctx.fillStyle = 'rgba(20,40,31,.72)';
-      for (let x = 10; x < w; x += 46) { ctx.fillRect(x, 0, 7, h * .72); ctx.beginPath(); ctx.moveTo(x - 30, h * .53); ctx.lineTo(x + 4, h * .12); ctx.lineTo(x + 38, h * .53); ctx.fill(); }
-      ctx.fillStyle = '#1a2b23'; ctx.fillRect(0, h * .7, w, h * .3);
+      const sky = ctx.createLinearGradient(0, 0, 0, h); sky.addColorStop(0, '#3a5c72'); sky.addColorStop(.38, '#7ea89b'); sky.addColorStop(.6, '#5a8050'); sky.addColorStop(1, '#1e2e1c'); ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#2a3e28'; ctx.beginPath(); ctx.moveTo(0,h*.62); ctx.lineTo(w*.28,h*.55); ctx.lineTo(w*.52,h*.6); ctx.lineTo(w*.78,h*.52); ctx.lineTo(w,h*.6); ctx.lineTo(w,h*.66); ctx.lineTo(0,h*.66); ctx.fill();
+      ctx.fillStyle = '#1e2e1c'; ctx.fillRect(0, h * .65, w, h * .35);
     } else {
-      const sky = ctx.createLinearGradient(0, 0, 0, h); sky.addColorStop(0, '#47655d'); sky.addColorStop(.48, '#a2a28d'); sky.addColorStop(1, '#26372d'); ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h); ctx.fillStyle = '#33463c'; ctx.beginPath(); ctx.moveTo(0, h * .56); ctx.lineTo(w * .18, h * .37); ctx.lineTo(w * .38, h * .53); ctx.lineTo(w * .62, h * .31); ctx.lineTo(w, h * .57); ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.fill(); ctx.fillStyle = '#1b2c24'; ctx.fillRect(0, h * .66, w, h * .34);
+      const bg = ctx.createLinearGradient(0, 0, 0, h); bg.addColorStop(0, '#3e4e46'); bg.addColorStop(.5, '#72806e'); bg.addColorStop(1, '#1c2c20'); ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#1c2820'; ctx.fillRect(0, h * .7, w, h * .3);
     }
     const visibleMilRadius = optic.reticle === 'red-dot' ? 35 : 10 * (optic.maxMag / clampNum(magnification, optic.minMag, optic.maxMag)); const milPx = radius / visibleMilRadius;
     const cueElevation = mode === 'hold' ? solution.target.elevationMil : 0; const cueWindage = mode === 'hold' ? solution.target.windageMil : 0;
@@ -198,11 +249,19 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
     if (targetStyle === 'steel') {
       ctx.strokeStyle = '#101915'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(tx, ty + targetRadius); ctx.lineTo(tx, Math.min(h, ty + targetRadius + 58)); ctx.stroke(); ctx.fillStyle = '#d8d1b8'; ctx.strokeStyle = '#282d27'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(tx, ty, targetRadius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     } else if (targetStyle === 'paper') {
-      const side = targetRadius * 2.3; ctx.fillStyle = '#d8d1b8'; ctx.strokeStyle = '#282d27'; ctx.lineWidth = 2; ctx.fillRect(tx - side / 2, ty - side / 2, side, side); ctx.strokeRect(tx - side / 2, ty - side / 2, side, side); ctx.beginPath(); ctx.arc(tx, ty, targetRadius * .7, 0, Math.PI * 2); ctx.stroke(); ctx.beginPath(); ctx.arc(tx, ty, targetRadius * .32, 0, Math.PI * 2); ctx.stroke();
+      // Paper: B27 silhouette SVG — vitals at SVG(60,108), viewBox 120×200
+      { const img = _svgCache['paper']; const sc = Math.min(Math.max(targetRadius * 3.2, 70), radius * .7) / 120;
+        if (img) ctx.drawImage(img, tx - 60 * sc, ty - 108 * sc, 120 * sc, 200 * sc); }
+    } else if (targetStyle === 'game') {
+      // Elk: bull elk SVG — shoulder vitals at SVG(132,90+20)=img(132,110), viewBox 210×250
+      { const img = _svgCache['elk']; const sc = Math.min(Math.max(targetRadius * 3.0, 80), radius * .82) / 210;
+        if (img) ctx.drawImage(img, tx - 132 * sc, ty - 110 * sc, 210 * sc, 250 * sc); }
     } else {
-      const bodyW = Math.max(34, targetRadius * 4.8), bodyH = bodyW * .45; ctx.fillStyle = '#1b201b'; ctx.strokeStyle = '#0a0f0c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(tx - bodyW * .1, ty, bodyW * .52, bodyH * .52, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.ellipse(tx + bodyW * .43, ty - bodyH * .37, bodyW * .16, bodyH * .28, -.25, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(tx - bodyW * .34, ty + bodyH * .28); ctx.lineTo(tx - bodyW * .36, ty + bodyH * 1.1); ctx.moveTo(tx + bodyW * .2, ty + bodyH * .25); ctx.lineTo(tx + bodyW * .25, ty + bodyH * 1.05); ctx.stroke(); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(tx + bodyW * .5, ty - bodyH * .6); ctx.lineTo(tx + bodyW * .58, ty - bodyH * 1.05); ctx.lineTo(tx + bodyW * .7, ty - bodyH * 1.25); ctx.moveTo(tx + bodyW * .58, ty - bodyH * 1.05); ctx.lineTo(tx + bodyW * .48, ty - bodyH * 1.3); ctx.stroke();
+      // Comp: kneeling shooter SVG — torso center at SVG(62,80), viewBox 200×160
+      { const img = _svgCache['comp']; const sc = Math.min(Math.max(targetRadius * 3.0, 70), radius * .75) / 200;
+        if (img) ctx.drawImage(img, tx - 62 * sc, ty - 80 * sc, 200 * sc, 160 * sc); }
     }
-    const reticleColor = 'rgba(5,10,8,.84)'; const tickPx = optic.focalPlane === 'FFP' ? milPx : radius / 10; ctx.strokeStyle = reticleColor;
+    const reticleColor = 'rgba(228,242,235,.95)'; const tickPx = optic.focalPlane === 'FFP' ? milPx : radius / 10; ctx.strokeStyle = reticleColor;
     if (optic.reticle === 'red-dot') { ctx.fillStyle = 'rgba(184,24,20,.92)'; ctx.shadowColor = '#ff3c32'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; }
     else if (optic.reticle === 'duplex') { ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - radius * .36, cy); ctx.moveTo(cx + radius * .36, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - radius * .36); ctx.moveTo(cx, cy + radius * .36); ctx.lineTo(cx, cy + radius); ctx.stroke(); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius * .36, cy); ctx.lineTo(cx - 9, cy); ctx.moveTo(cx + 9, cy); ctx.lineTo(cx + radius * .36, cy); ctx.moveTo(cx, cy - radius * .36); ctx.lineTo(cx, cy - 9); ctx.moveTo(cx, cy + 9); ctx.lineTo(cx, cy + radius * .36); ctx.stroke(); }
     else { ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - 10, cy); ctx.moveTo(cx + 10, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - 10); ctx.moveTo(cx, cy + 10); ctx.lineTo(cx, cy + radius); ctx.stroke(); const tickLimit = Math.min(30, Math.ceil(radius / tickPx)); for (let i = -tickLimit; i <= tickLimit; i++) { if (!i) continue; const size = i % 5 === 0 ? 9 : 5; ctx.beginPath(); ctx.moveTo(cx + i * tickPx, cy - size); ctx.lineTo(cx + i * tickPx, cy + size); if (optic.reticle !== 'bdc') { ctx.moveTo(cx - size, cy + i * tickPx); ctx.lineTo(cx + size, cy + i * tickPx); } ctx.stroke(); }
@@ -497,26 +556,70 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
       <div><p className="eyebrow">SETUP</p><h1>Enter once, then leave it alone.</h1><p className="subtle">Rifle, load, optic and the links that feed them. None of this changes shot to shot.</p></div>
       <div className="heading-actions"><button className="secondary" onClick={onSave}>Save session</button></div>
     </section>
-    <div className="setup-grid">
-        <SensorLink inputs={inputs} link={link}/>
-        <BulletPicker {...bulletProps}/>
-        <section className="panel"><div className="panel-label">POWDER <span className="fresh">{fmt(solution.muzzleVelocityFps)} FPS</span></div>
-          <div className="setting-row"><span>Propellant temp</span><div className="mini-buttons"><button className={inputs.powderTempTracksAir ? 'selected' : ''} onClick={() => setFlag('powderTempTracksAir', true)}>Track air</button><button className={!inputs.powderTempTracksAir ? 'selected' : ''} onClick={() => setFlag('powderTempTracksAir', false)}>Measured</button></div></div>
-          <div className="field-grid environment-fields">
-            {!inputs.powderTempTracksAir && <NumberInput label="Powder temp" value={inputs.powderTempF} unit="°F" min={-60} max={160} onChange={(v) => set('powderTempF', v)}/>}
-            <NumberInput label="Chrono temp" value={inputs.muzzleVelocityRefTempF} unit="°F" min={-60} max={140} onChange={(v) => set('muzzleVelocityRefTempF', v)}/>
-            <NumberInput label="Sensitivity" value={inputs.powderSensitivityFpsPerF} unit="fps/°F" step={0.1} min={0} max={5} onChange={(v) => set('powderSensitivityFpsPerF', v)}/>
-            <NumberInput label="Velocity SD" value={inputs.muzzleVelocitySdFps} unit="fps" step={0.5} min={0} max={200} onChange={(v) => set('muzzleVelocitySdFps', v)}/>
-          </div>
-          <p className="density-note">Powder tracks the temperature of the ammunition, not the air: a box left to acclimate reaches the box temperature. Chrono temp is the air temperature when you measured {fmt(inputs.muzzleVelocityFps)} fps. Sensitivity is typically 1&ndash;2 fps/&deg;F; leave it at 0 until you have measured your own load across a temperature spread. Now solving at {fmt(solution.muzzleVelocityFps)} fps for {fmt(solution.powderTempF)}&deg;F powder. Velocity SD is the standard deviation across a chronographed string; it drives the vertical spread shown with the solution and leaves it hidden at 0.</p>
-        </section>
-        <section className="panel"><div className="panel-label">ZERO CONDITIONS <span className="fresh">{inputs.zeroAtmosphereTracksCurrent ? 'ASSUMED' : 'RECORDED'}</span></div>
-          <div className="setting-row"><span>Zeroed in</span><div className="mini-buttons"><button className={inputs.zeroAtmosphereTracksCurrent ? 'selected' : ''} onClick={() => setFlag('zeroAtmosphereTracksCurrent', true)}>Today&rsquo;s air</button><button className={!inputs.zeroAtmosphereTracksCurrent ? 'selected' : ''} onClick={() => setFlag('zeroAtmosphereTracksCurrent', false)}>Recorded</button></div></div>
-          {!inputs.zeroAtmosphereTracksCurrent && <div className="field-grid environment-fields"><NumberInput label="Zero temp" value={inputs.zeroTemperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('zeroTemperatureF', v)}/><NumberInput label="Zero pressure" value={inputs.zeroPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('zeroPressureInHg', v)}/><NumberInput label="Zero humidity" value={inputs.zeroHumidityPct} unit="%" min={0} max={100} onChange={(v) => set('zeroHumidityPct', v)}/></div>}
-          <p className="density-note">The bore angle is fixed by the rifle when you zeroed it, so it should be solved in the air of that day. An indoor 100 yd range gives you stable numbers worth recording once.</p>
-        </section>
-        <section className="panel"><div className="panel-label">PROJECTILE &amp; OPTIC</div><div className="field-grid environment-fields"><NumberInput label="Muzzle velocity" value={inputs.muzzleVelocityFps} unit="fps" min={300} max={5000} onChange={(v) => set('muzzleVelocityFps', v)}/><NumberInput label="G7 BC" value={inputs.ballisticCoefficient} unit="G7" step={0.001} min={0.05} max={1.5} onChange={(v) => set('ballisticCoefficient', v)}/><NumberInput label="Bullet weight" value={inputs.bulletWeightGr} unit="gr" min={10} max={1000} onChange={(v) => set('bulletWeightGr', v)}/><NumberInput label="Ballistic zero" value={inputs.zeroRangeYd} unit="yd" min={25} max={MAX_RANGE_YD} onChange={(v) => set('zeroRangeYd', v)}/><NumberInput label="Turret set for" value={currentDialRangeYd} unit="yd" min={0} max={MAX_RANGE_YD} onChange={(v) => set('currentDialRangeYd', v)}/><NumberInput label="Sight height" value={inputs.sightHeightIn} unit="in" step={0.05} min={0} max={12} onChange={(v) => set('sightHeightIn', v)}/><NumberInput label="Usable elevation" value={inputs.opticTravelMil} unit="MIL" step={0.5} min={0} max={40} onChange={(v) => set('opticTravelMil', v)}/></div><div className="field-grid environment-fields"><NumberInput label="Bullet diameter" value={inputs.bulletDiameterIn} unit="in" step={0.001} min={0.1} max={1} onChange={(v) => set('bulletDiameterIn', v)}/><NumberInput label="Bullet length" value={inputs.bulletLengthIn} unit="in" step={0.01} min={0.2} max={6} onChange={(v) => set('bulletLengthIn', v)}/><NumberInput label="Twist rate" value={inputs.twistRateIn} unit="in/turn" step={0.5} min={-40} max={40} onChange={(v) => set('twistRateIn', v)}/></div><p className="density-note">Ballistic zero defines the trajectory. Turret set-for changes the additional correction shown in the reticle. Twist drives spin drift; use a negative value for a left-hand barrel. Sg {fmt(solution.stabilityFactor, 2)}. Usable elevation is how much you can dial above your zero with the rail and mount you actually run; leave it at 0 and no travel warning is shown.</p></section>
-        <section className="panel"><div className="panel-label">VELOCITY TRUING</div><div className="field-grid"><NumberInput label="Observed at" value={truingRangeYd} unit="yd" min={100} max={MAX_RANGE_YD} onChange={setTruingRangeYd}/><NumberInput label="Actual correction" value={truingObservedMil} unit="MIL" step={0.1} min={0} max={60} onChange={setTruingObservedMil}/></div><button className="secondary" onClick={runTruing} style={{marginTop:14,width:'100%'}}>Solve muzzle velocity</button>{truingResult && <p className="density-note">{truingResult}</p>}</section>
+    <div className="setup-new">
+      <section className="panel setup-sol-strip">
+        <div className="panel-label">FIRING SOLUTION PREVIEW <span className="fresh">{inputs.profileName} · {inputs.rangeYd} YD</span></div>
+        <div className="setup-sol-row">
+          <div className="setup-sol-val"><b>{fmt(solution.target.elevationMil, 1)}</b><small>MIL ELEV</small></div>
+          <div className="setup-sol-val"><b>{fmt(Math.abs(solution.target.windageMil), 1)}</b><small>MIL WIND {solution.target.windageMil >= 0 ? 'R' : 'L'}</small></div>
+          <div className="setup-sol-val"><b>{fmt(solution.target.velocityFps)}</b><small>FPS IMPACT</small></div>
+          <div className="setup-sol-val"><b>{solution.confidence}%</b><small>CONFIDENCE</small></div>
+          <div className="setup-chart-mini"><TrajectoryCanvas solution={solution} targetRange={inputs.rangeYd}/></div>
+        </div>
+      </section>
+      <div className="setup-cols">
+        <div className="setup-col-left">
+          <BulletPicker {...bulletProps}/>
+          <section className="panel">
+            <div className="panel-label">PROJECTILE &amp; OPTIC</div>
+            <p className="setup-section-label">BALLISTICS</p>
+            <div className="field-grid environment-fields">
+              <NumberInput label="Muzzle velocity" value={inputs.muzzleVelocityFps} unit="fps" min={300} max={5000} onChange={(v) => set('muzzleVelocityFps', v)}/>
+              <NumberInput label="G7 BC" value={inputs.ballisticCoefficient} unit="G7" step={0.001} min={0.05} max={1.5} onChange={(v) => set('ballisticCoefficient', v)}/>
+              <NumberInput label="Bullet weight" value={inputs.bulletWeightGr} unit="gr" min={10} max={1000} onChange={(v) => set('bulletWeightGr', v)}/>
+              <NumberInput label="Bullet diameter" value={inputs.bulletDiameterIn} unit="in" step={0.001} min={0.1} max={1} onChange={(v) => set('bulletDiameterIn', v)}/>
+              <NumberInput label="Bullet length" value={inputs.bulletLengthIn} unit="in" step={0.01} min={0.2} max={6} onChange={(v) => set('bulletLengthIn', v)}/>
+              <NumberInput label="Twist rate" value={inputs.twistRateIn} unit="in/turn" step={0.5} min={-40} max={40} onChange={(v) => set('twistRateIn', v)}/>
+            </div>
+            <p className="setup-section-label" style={{marginTop:16}}>OPTIC &amp; ZERO</p>
+            <div className="field-grid environment-fields">
+              <NumberInput label="Ballistic zero" value={inputs.zeroRangeYd} unit="yd" min={25} max={MAX_RANGE_YD} onChange={(v) => set('zeroRangeYd', v)}/>
+              <NumberInput label="Turret set for" value={currentDialRangeYd} unit="yd" min={0} max={MAX_RANGE_YD} onChange={(v) => set('currentDialRangeYd', v)}/>
+              <NumberInput label="Sight height" value={inputs.sightHeightIn} unit="in" step={0.05} min={0} max={12} onChange={(v) => set('sightHeightIn', v)}/>
+              <NumberInput label="Usable elevation" value={inputs.opticTravelMil} unit="MIL" step={0.5} min={0} max={40} onChange={(v) => set('opticTravelMil', v)}/>
+            </div>
+            <p className="density-note">Twist drives spin drift — use a negative value for a left-hand barrel. Sg {fmt(solution.stabilityFactor, 2)}. Usable elevation is the total dialable travel above zero with your rail and mount; leave at 0 to suppress the travel warning.</p>
+          </section>
+        </div>
+        <div className="setup-col-right">
+          <section className="panel">
+            <div className="panel-label">LOAD DATA <span className="fresh">{fmt(solution.muzzleVelocityFps)} FPS</span></div>
+            <p className="setup-section-label">POWDER TEMPERATURE</p>
+            <div className="setting-row"><span>Propellant temp</span><div className="mini-buttons"><button className={inputs.powderTempTracksAir ? 'selected' : ''} onClick={() => setFlag('powderTempTracksAir', true)}>Track air</button><button className={!inputs.powderTempTracksAir ? 'selected' : ''} onClick={() => setFlag('powderTempTracksAir', false)}>Measured</button></div></div>
+            <div className="field-grid environment-fields">
+              {!inputs.powderTempTracksAir && <NumberInput label="Powder temp" value={inputs.powderTempF} unit="°F" min={-60} max={160} onChange={(v) => set('powderTempF', v)}/>}
+              <NumberInput label="Chrono temp" value={inputs.muzzleVelocityRefTempF} unit="°F" min={-60} max={140} onChange={(v) => set('muzzleVelocityRefTempF', v)}/>
+              <NumberInput label="Sensitivity" value={inputs.powderSensitivityFpsPerF} unit="fps/°F" step={0.1} min={0} max={5} onChange={(v) => set('powderSensitivityFpsPerF', v)}/>
+              <NumberInput label="Velocity SD" value={inputs.muzzleVelocitySdFps} unit="fps" step={0.5} min={0} max={200} onChange={(v) => set('muzzleVelocitySdFps', v)}/>
+            </div>
+            <p className="density-note">Solving at {fmt(solution.muzzleVelocityFps)} fps for {fmt(solution.powderTempF)}&deg;F powder. Sensitivity 1&ndash;2 fps/&deg;F is typical; leave at 0 until measured across a temp spread.</p>
+            <p className="setup-section-label" style={{marginTop:16}}>ZERO CONDITIONS <span className="fresh">{inputs.zeroAtmosphereTracksCurrent ? 'ASSUMED' : 'RECORDED'}</span></p>
+            <div className="setting-row"><span>Zeroed in</span><div className="mini-buttons"><button className={inputs.zeroAtmosphereTracksCurrent ? 'selected' : ''} onClick={() => setFlag('zeroAtmosphereTracksCurrent', true)}>Today&rsquo;s air</button><button className={!inputs.zeroAtmosphereTracksCurrent ? 'selected' : ''} onClick={() => setFlag('zeroAtmosphereTracksCurrent', false)}>Recorded</button></div></div>
+            {!inputs.zeroAtmosphereTracksCurrent && <div className="field-grid environment-fields"><NumberInput label="Zero temp" value={inputs.zeroTemperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('zeroTemperatureF', v)}/><NumberInput label="Zero pressure" value={inputs.zeroPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('zeroPressureInHg', v)}/><NumberInput label="Zero humidity" value={inputs.zeroHumidityPct} unit="%" min={0} max={100} onChange={(v) => set('zeroHumidityPct', v)}/></div>}
+            <p className="density-note">Bore angle is fixed to the air of the day you zeroed. Record once from an indoor 100 yd range for stable numbers.</p>
+          </section>
+          <section className="panel">
+            <div className="panel-label">VELOCITY TRUING</div>
+            <div className="field-grid">
+              <NumberInput label="Observed at" value={truingRangeYd} unit="yd" min={100} max={MAX_RANGE_YD} onChange={setTruingRangeYd}/>
+              <NumberInput label="Actual correction" value={truingObservedMil} unit="MIL" step={0.1} min={0} max={60} onChange={setTruingObservedMil}/>
+            </div>
+            <button className="secondary" onClick={runTruing} style={{marginTop:14,width:'100%'}}>Solve muzzle velocity</button>
+            {truingResult && <p className="density-note">{truingResult}</p>}
+          </section>
+          <SensorLink inputs={inputs} link={link}/>
+        </div>
+      </div>
     </div>
   </>;
 
@@ -538,7 +641,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
     <div className="workspace">
       <aside className="input-column">
         <section className="panel profile-card"><div className="panel-label">ACTIVE PROFILE <span className="verified">INPUT CHECK</span></div><h2>{inputs.profileName}</h2><div className="profile-meta"><span>{inputs.bulletWeightGr} gr</span><span>{fmt(inputs.muzzleVelocityFps)} fps</span><span>{inputs.sightHeightIn.toFixed(2)} in sight</span></div></section>
-        <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Range <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><div className="field-grid"><NumberInput label="Incline" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/><NumberInput label="Wind from" value={inputs.windClock} unit="o’clock" min={0} max={12} step={0.5} onChange={(v) => set('windClock', v)}/></div></section>
+        <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Range <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><div className="field-grid"><NumberInput label="Incline" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/></div></section>
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className={locationWeather.source ? 'verified' : 'fresh'}>{locationWeather.source === 'gps+weather' ? 'GPS + WEATHER' : locationWeather.source === 'gps-only' ? 'GPS' : 'MANUAL'}</span></div><button className="secondary" style={{width:'100%',marginBottom:10}} onClick={locationWeather.refresh} disabled={locationWeather.status === 'locating' || locationWeather.status === 'fetching'}>{locationWeather.status === 'locating' ? 'Locating…' : locationWeather.status === 'fetching' ? 'Fetching weather…' : '↓ Fill from GPS & weather'}</button><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p>{locationWeather.note && <p className="density-note">{locationWeather.note}</p>}</section>
         <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div>
           {compass.status === 'active'
@@ -547,7 +650,6 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           {compass.status === 'denied' && <p className="density-note">Motion permission denied. Go to Settings → Privacy → Motion &amp; Fitness and allow ODIN, then try again.</p>}
           {compass.status === 'unavailable' && <p className="density-note">Compass not available on this device — set azimuth manually.</p>}
           <p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
-        <section className="panel"><div className="panel-label">WIND</div><div className="wind-editor"><div className="wind-arrow" style={{transform:`rotate(${inputs.windClock * 30 + 90}deg)`}} title={`Wind from ${inputs.windClock} o’clock`}>→</div><NumberInput label="Speed" value={inputs.windSpeedMph} unit="mph" min={0} max={100} onChange={(v) => set('windSpeedMph', v)}/></div><p className="density-note">Clock position is where the wind comes FROM. The arrow shows where it pushes.</p></section>
       </aside>
       <section className="solution-column">
         <section className="panel reticle-panel">
@@ -558,17 +660,25 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
             <p>{reticleMode === 'hold' ? 'The center crosshair stays fixed. The red cue moves with the calculated elevation and wind hold.' : 'The illuminated cue returns to center while the required turret corrections remain visible below.'}</p>
             <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
             <div className="reticle-readout"><span><small>{reticleMode === 'dial' ? 'ADDITIONAL ELEVATION' : 'REMAINING HOLD'}</small><b>{fmt(opticElevation, 1)} {optic.unit} {remainingElevationMil >= 0 ? '↑' : '↓'}</b>{reticleMode === 'dial' && <em>{Math.round(opticElevation / optic.clickValue)} clicks</em>}</span><span><small>{reticleMode === 'dial' ? 'DIAL WINDAGE' : 'WIND HOLD'}</small><b>{fmt(opticWindage, 1)} {optic.unit} {solution.target.windageMil >= 0 ? '→' : '←'}</b>{reticleMode === 'dial' && <em>{Math.round(opticWindage / optic.clickValue)} clicks</em>}</span></div><div className="current-dial-note">Turret reference: {currentDialRangeYd} yd · Total elevation solution: {fmt(solution.target.elevationMil * opticFactor, 1)} {optic.unit}{travelKnown ? ` · ${fmt(travelUsedMil, 1)} of ${fmt(inputs.opticTravelMil, 1)} MIL travel used` : ' · scope travel not recorded'}</div>
-            <details className="reticle-settings"><summary>Display setup</summary><div className="setting-row"><span>Target context</span><div className="mini-buttons"><button className={targetStyle === 'steel' ? 'selected' : ''} onClick={() => { setTargetStyle('steel'); setTargetSizeIn(18); }}>Steel</button><button className={targetStyle === 'paper' ? 'selected' : ''} onClick={() => { setTargetStyle('paper'); setTargetSizeIn(12); }}>Paper</button><button className={targetStyle === 'game' ? 'selected' : ''} onClick={() => { setTargetStyle('game'); setTargetSizeIn(36); }}>Field</button></div></div><label>Magnification <b>{activeMag}×</b><input type="range" min={optic.minMag} max={optic.maxMag} step="1" value={activeMag} disabled={optic.minMag === optic.maxMag} onChange={(event) => setMagnification(Number(event.target.value))}/></label><div className="setting-pair"><NumberInput label="Reference size" value={targetSizeIn} unit="in" min={4} max={60} onChange={setTargetSizeIn}/><NumberInput label="Group size" value={dispersionMoa} unit="MOA" min={0.1} max={5} step={0.1} onChange={setDispersionMoa}/></div></details>
+            <div className="scope-target-controls">
+              <div className="scope-target-row"><span className="scope-target-label">TARGET</span><div className="mini-buttons"><button className={targetStyle === 'steel' ? 'selected' : ''} onClick={() => { setTargetStyle('steel'); setTargetSizeIn(18); }}>Steel</button><button className={targetStyle === 'paper' ? 'selected' : ''} onClick={() => { setTargetStyle('paper'); setTargetSizeIn(12); }}>Paper</button><button className={targetStyle === 'game' ? 'selected' : ''} onClick={() => { setTargetStyle('game'); setTargetSizeIn(36); }}>Field</button><button className={targetStyle === 'comp' ? 'selected' : ''} onClick={() => { setTargetStyle('comp'); setTargetSizeIn(20); }}>Comp</button></div></div>
+              <label className="scope-zoom-label">ZOOM <b>{activeMag}×</b><input type="range" min={optic.minMag} max={optic.maxMag} step="1" value={activeMag} disabled={optic.minMag === optic.maxMag} onChange={(event) => setMagnification(Number(event.target.value))}/></label>
+            </div>
+            <details className="reticle-settings"><summary>Advanced display</summary><div className="setting-pair"><NumberInput label="Target size" value={targetSizeIn} unit="in" min={4} max={60} onChange={setTargetSizeIn}/><NumberInput label="Group size" value={dispersionMoa} unit="MOA" min={0.1} max={5} step={0.1} onChange={setDispersionMoa}/></div></details>
           </div>
           <div className="scope-stage"><ReticleCanvas solution={reticleSolution} mode={reticleMode} targetStyle={targetStyle} magnification={activeMag} targetSizeIn={targetSizeIn} dispersionMoa={dispersionMoa} optic={optic}/><div className="scope-hud"><span>{activeMag}× · {optic.focalPlane}</span><span>{targetSizeIn} IN {targetStyle.toUpperCase()}</span><span>{inputs.rangeYd} YD</span></div><span className="scope-caption">{optic.name.toUpperCase()} · REPRESENTATIVE RETICLE</span></div>
         </section>
-        <div className="hero-solution panel">
-          <div className="hero-top"><div><p className="eyebrow">FIRING SOLUTION · {inputs.rangeYd} YD</p><div className="solution-values" ref={solutionRef}><div><strong>{fmt(solution.target.elevationMil, 1)}</strong><span>MIL<br/><small>ELEVATION</small></span></div><div className="divider"/><div><strong>{fmt(Math.abs(solution.target.windageMil), 1)}</strong><span>MIL <i>{solution.target.windageMil >= 0 ? 'R' : 'L'}</i><br/><small>WINDAGE</small></span></div></div></div><div className="confidence" title={solution.confidenceNotes.length ? solution.confidenceNotes.join(' · ') : 'No accuracy penalties applied'}><span>{solution.confidence}%</span><small>MODEL CONF.</small></div></div>
-          <div className="chart"><TrajectoryCanvas solution={solution} targetRange={inputs.rangeYd}/><div className="chart-labels"><span>0</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .25)}</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .5)}</span><span>{Math.round(Math.max(inputs.rangeYd, 1000) * .75)}</span><span>{Math.max(inputs.rangeYd, 1000)} yd</span></div></div>
-          <div className="impact-strip"><div><small>IMPACT VELOCITY</small><b>{fmt(solution.target.velocityFps)} <span>fps</span></b></div><div><small>IMPACT MACH</small><b>{fmt(solution.target.machNumber, 2)} <span>M</span></b></div><div><small>TIME OF FLIGHT</small><b>{fmt(solution.target.timeSec, 2)} <span>sec</span></b></div><div><small>MAX ORDINATE</small><b>{fmt(solution.maxOrdinateFt, 2)} <span>ft</span></b></div></div>
-          <div className="impact-strip five"><div><small>WIND ONLY</small><b>{fmt(solution.target.windMil, 2)} <span>mil</span></b></div><div><small>AERO JUMP</small><b>{fmt(solution.target.aeroJumpMil, 2)} <span>mil</span></b></div><div><small>SPIN DRIFT</small><b>{fmt(solution.target.spinDriftMil, 2)} <span>mil</span></b></div><div><small>CORIOLIS H</small><b>{fmt(solution.target.coriolisHorizontalMil, 2)} <span>mil</span></b></div><div><small>CORIOLIS V</small><b>{fmt(solution.target.coriolisVerticalMil, 2)} <span>mil</span></b></div></div>
-          {solution.velocityCone && <div className="cone-note"><b>Vertical spread from velocity</b><span>&plusmn;{fmt(solution.velocityCone.oneSigmaIn, 1)} in at 1&sigma; · {fmt(solution.velocityCone.ninetyFiveIn, 1)} in tall band holds 95% of rounds · {fmt(solution.velocityCone.ninetyFiveMil, 2)} mil</span></div>}
-        </div>
+        <section className="panel wind-bar">
+          <div className="wind-bar-compass">
+            <div className="panel-label" style={{marginBottom:10}}>WIND</div>
+            <WindRose windClock={inputs.windClock} windSpeedMph={inputs.windSpeedMph}/>
+            <p className="wind-clock-label">{inputs.windSpeedMph === 0 ? 'CALM' : `FROM ${inputs.windClock} O'CLOCK`}</p>
+          </div>
+          <div className="wind-bar-inputs">
+            <NumberInput label="Wind speed" value={inputs.windSpeedMph} unit="mph" min={0} max={100} onChange={(v) => set('windSpeedMph', v)}/>
+            <NumberInput label="Wind from" value={inputs.windClock} unit="o'clock" min={0} max={12} step={0.5} onChange={(v) => set('windClock', v)}/>
+          </div>
+        </section>
         {overTravel && <section className="warning-panel" role="status"><b>Scope travel</b><span>This solution needs {fmt(travelUsedMil, 1)} MIL but you recorded {fmt(inputs.opticTravelMil, 1)} MIL of usable elevation. Hold the difference, or fit a canted rail.</span></section>}
         <ShearAlert link={link}/>
         {solution.warnings.length > 0 && <section className="warning-panel" role="status"><b>Review inputs</b>{solution.warnings.map((warning) => <span key={warning}>{warning}</span>)}</section>}
