@@ -856,7 +856,7 @@ export default function Home() {
     {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
-    <footer><span>ODIN Engine · build {__BUILD_STAMP__}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
+    <footer><span>ODIN Engine · build {process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev'}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
     {updateReady && <div className="toast update-toast" role="status">A newer build is installed. <button onClick={() => window.location.reload()}>Reload</button></div>}{toast && <div className="toast" role="status">✓ {toast}</div>}
   </main>;
 }
