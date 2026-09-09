@@ -50,6 +50,8 @@ export type BallisticInputs = {
   inclineDeg: number;
   windSpeedMph: number;
   windClock: number;
+  /** Raw meteorological bearing wind blows FROM (0–360°). Stored so windClock can be recomputed when azimuth changes. */
+  windFromDeg?: number;
   latitudeDeg: number;
   azimuthDeg: number;
 };
@@ -183,6 +185,7 @@ export function sanitizeInputs(inputs: BallisticInputs): BallisticInputs {
     inclineDeg: safe(inputs.inclineDeg, -60, 60, 0),
     windSpeedMph: safe(inputs.windSpeedMph, 0, 100, 0),
     windClock: safe(inputs.windClock, 0, 12, 12),
+    windFromDeg: inputs.windFromDeg,
     latitudeDeg: safe(inputs.latitudeDeg, -90, 90, 0),
     azimuthDeg: safe(inputs.azimuthDeg, 0, 360, 0),
   };

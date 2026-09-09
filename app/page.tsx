@@ -380,7 +380,7 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
             if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
             if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
             if (c.wind_speed_10m != null) patch.windSpeedMph = Math.round(c.wind_speed_10m * 10) / 10;
-            if (c.wind_direction_10m != null) patch.windClock = clockFromBearing(c.wind_direction_10m, azimuthDeg);
+            if (c.wind_direction_10m != null) { patch.windFromDeg = c.wind_direction_10m; patch.windClock = clockFromBearing(c.wind_direction_10m, azimuthDeg); }
             setSource('gps+weather'); setNote(`GPS + weather · ${latitude.toFixed(3)}°N ${Math.abs(longitude).toFixed(3)}°${longitude >= 0 ? 'E' : 'W'}`);
           } catch {
             setSource('gps-only'); setNote(`GPS only · weather unavailable · ${latitude.toFixed(3)}°N`);
@@ -856,7 +856,7 @@ export default function Home() {
     const next = { ...current };
     if (reading.windMph !== undefined) next.windSpeedMph = Math.round(reading.windMph * 10) / 10;
     // A compass bearing is only a clock position once you know which way the rifle points.
-    if (reading.windFromDeg !== undefined) next.windClock = clockFromBearing(reading.windFromDeg, current.azimuthDeg);
+    if (reading.windFromDeg !== undefined) { next.windFromDeg = reading.windFromDeg; next.windClock = clockFromBearing(reading.windFromDeg, current.azimuthDeg); }
     if (reading.temperatureF !== undefined) next.temperatureF = Math.round(reading.temperatureF * 10) / 10;
     if (reading.pressureInHg !== undefined) next.pressureIsStation = true;
     if (reading.pressureInHg !== undefined) next.stationPressureInHg = Math.round(reading.pressureInHg * 100) / 100;
@@ -866,6 +866,13 @@ export default function Home() {
   }), []);
   const link = useSensorLink(applySensorReading);
   const locationWeather = useLocationWeather(inputs.azimuthDeg, (patch) => setInputs((current) => ({ ...current, ...patch })));
+  // When azimuth changes, re-derive windClock from the stored raw bearing so the crosswind direction stays correct.
+  useEffect(() => {
+    setInputs((current) => {
+      if (current.windFromDeg == null) return current;
+      return { ...current, windClock: clockFromBearing(current.windFromDeg, current.azimuthDeg) };
+    });
+  }, [inputs.azimuthDeg]);
   const compass = useCompass((heading) => setInputs((current) => ({ ...current, azimuthDeg: heading })));
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
