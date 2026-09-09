@@ -220,7 +220,7 @@ function TrajectoryCanvas({ solution, targetRange }: { solution: BallisticSoluti
   return <canvas className="trajectory-canvas" ref={ref} aria-label="Calculated trajectory plot"/>;
 }
 
-function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa, optic = OPTIC_PRESETS[0] }: { solution: BallisticSolution; mode: ReticleMode; targetStyle: TargetStyle; magnification: number; targetSizeIn: number; dispersionMoa: number; optic?: OpticPreset }) {
+function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeIn, dispersionMoa, optic = OPTIC_PRESETS[0], onDoubleTap }: { solution: BallisticSolution; mode: ReticleMode; targetStyle: TargetStyle; magnification: number; targetSizeIn: number; dispersionMoa: number; optic?: OpticPreset; onDoubleTap?: () => void }) {
   const coneSigmaMil = solution.velocityCone?.oneSigmaMil ?? 0;
   const [, forceRepaint] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
@@ -261,7 +261,9 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
       { const img = _svgCache['comp']; const sc = Math.min(Math.max(targetRadius * 3.0, 70), radius * .75) / 200;
         if (img) ctx.drawImage(img, tx - 62 * sc, ty - 80 * sc, 200 * sc, 160 * sc); }
     }
-    const reticleColor = 'rgba(228,242,235,.95)'; const tickPx = optic.focalPlane === 'FFP' ? milPx : radius / 10; ctx.strokeStyle = reticleColor;
+    const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : '';
+    const reticleColor = theme === 'night' ? 'rgba(255,0,0,.90)' : 'rgba(228,242,235,.95)';
+    const tickPx = optic.focalPlane === 'FFP' ? milPx : radius / 10; ctx.strokeStyle = reticleColor;
     if (optic.reticle === 'red-dot') { ctx.fillStyle = 'rgba(184,24,20,.92)'; ctx.shadowColor = '#ff3c32'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; }
     else if (optic.reticle === 'duplex') { ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - radius * .36, cy); ctx.moveTo(cx + radius * .36, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - radius * .36); ctx.moveTo(cx, cy + radius * .36); ctx.lineTo(cx, cy + radius); ctx.stroke(); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius * .36, cy); ctx.lineTo(cx - 9, cy); ctx.moveTo(cx + 9, cy); ctx.lineTo(cx + radius * .36, cy); ctx.moveTo(cx, cy - radius * .36); ctx.lineTo(cx, cy - 9); ctx.moveTo(cx, cy + 9); ctx.lineTo(cx, cy + radius * .36); ctx.stroke(); }
     else { ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - 10, cy); ctx.moveTo(cx + 10, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - 10); ctx.moveTo(cx, cy + 10); ctx.lineTo(cx, cy + radius); ctx.stroke(); const tickLimit = Math.min(30, Math.ceil(radius / tickPx)); for (let i = -tickLimit; i <= tickLimit; i++) { if (!i) continue; const size = i % 5 === 0 ? 9 : 5; ctx.beginPath(); ctx.moveTo(cx + i * tickPx, cy - size); ctx.lineTo(cx + i * tickPx, cy + size); if (optic.reticle !== 'bdc') { ctx.moveTo(cx - size, cy + i * tickPx); ctx.lineTo(cx + size, cy + i * tickPx); } ctx.stroke(); }
@@ -281,7 +283,13 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
     ctx.restore();
     const vignette = ctx.createRadialGradient(cx, cy, radius * .72, cx, cy, radius); vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.95)'); ctx.fillStyle = vignette; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#315047'; ctx.lineWidth = 2; ctx.stroke();
   });
-  return <canvas ref={ref} className="reticle-canvas" aria-label="Simulated scope reticle showing calculated target placement"/>;
+  const lastTapRef = useRef(0);
+  const handleTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 320) { onDoubleTap?.(); lastTapRef.current = 0; }
+    else lastTapRef.current = now;
+  };
+  return <canvas ref={ref} className="reticle-canvas" aria-label="Simulated scope reticle showing calculated target placement" onClick={handleTap}/>;
 }
 
 type SensorLinkApi = ReturnType<typeof useSensorLink>;
@@ -511,8 +519,12 @@ function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExpor
   </section>;
 }
 
-function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi }) {
+function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; onProfilesOpen: () => void }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
+  const cycleOptic = () => { const idx = OPTIC_PRESETS.findIndex((p) => p.id === opticId); const next = OPTIC_PRESETS[(idx + 1) % OPTIC_PRESETS.length]; setOpticId(next.id); setMagnification(Math.round((next.minMag + next.maxMag) / 2)); };
+  const profilePressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleProfilePressStart = () => { profilePressTimer.current = setTimeout(() => onProfilesOpen(), 600); };
+  const handleProfilePressEnd = () => { if (profilePressTimer.current) { clearTimeout(profilePressTimer.current); profilePressTimer.current = null; } };
   const [reticleMode, setReticleMode] = useState<ReticleMode>('hold');
   const [targetStyle, setTargetStyle] = useState<TargetStyle>('steel');
   const [magnification, setMagnification] = useState(12);
@@ -640,7 +652,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
     </section>
     <div className="workspace">
       <aside className="input-column">
-        <section className="panel profile-card"><div className="panel-label">ACTIVE PROFILE <span className="verified">INPUT CHECK</span></div><h2>{inputs.profileName}</h2><div className="profile-meta"><span>{inputs.bulletWeightGr} gr</span><span>{fmt(inputs.muzzleVelocityFps)} fps</span><span>{inputs.sightHeightIn.toFixed(2)} in sight</span></div></section>
+        <section className="panel profile-card" onMouseDown={handleProfilePressStart} onMouseUp={handleProfilePressEnd} onMouseLeave={handleProfilePressEnd} onTouchStart={handleProfilePressStart} onTouchEnd={handleProfilePressEnd} style={{cursor:'pointer'}} title="Hold to open profiles"><div className="panel-label">ACTIVE PROFILE <span className="verified">INPUT CHECK</span></div><h2>{inputs.profileName}</h2><div className="profile-meta"><span>{inputs.bulletWeightGr} gr</span><span>{fmt(inputs.muzzleVelocityFps)} fps</span><span>{inputs.sightHeightIn.toFixed(2)} in sight</span></div></section>
         <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Range <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><div className="field-grid"><NumberInput label="Incline" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/></div></section>
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className={locationWeather.source ? 'verified' : 'fresh'}>{locationWeather.source === 'gps+weather' ? 'GPS + WEATHER' : locationWeather.source === 'gps-only' ? 'GPS' : 'MANUAL'}</span></div><button className="secondary" style={{width:'100%',marginBottom:10}} onClick={locationWeather.refresh} disabled={locationWeather.status === 'locating' || locationWeather.status === 'fetching'}>{locationWeather.status === 'locating' ? 'Locating…' : locationWeather.status === 'fetching' ? 'Fetching weather…' : '↓ Fill from GPS & weather'}</button><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p>{locationWeather.note && <p className="density-note">{locationWeather.note}</p>}</section>
         <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div>
@@ -666,7 +678,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
             </div>
             <details className="reticle-settings"><summary>Advanced display</summary><div className="setting-pair"><NumberInput label="Target size" value={targetSizeIn} unit="in" min={4} max={60} onChange={setTargetSizeIn}/><NumberInput label="Group size" value={dispersionMoa} unit="MOA" min={0.1} max={5} step={0.1} onChange={setDispersionMoa}/></div></details>
           </div>
-          <div className="scope-stage"><ReticleCanvas solution={reticleSolution} mode={reticleMode} targetStyle={targetStyle} magnification={activeMag} targetSizeIn={targetSizeIn} dispersionMoa={dispersionMoa} optic={optic}/><div className="scope-hud"><span>{activeMag}× · {optic.focalPlane}</span><span>{targetSizeIn} IN {targetStyle.toUpperCase()}</span><span>{inputs.rangeYd} YD</span></div><span className="scope-caption">{optic.name.toUpperCase()} · REPRESENTATIVE RETICLE</span></div>
+          <div className="scope-stage"><ReticleCanvas solution={reticleSolution} mode={reticleMode} targetStyle={targetStyle} magnification={activeMag} targetSizeIn={targetSizeIn} dispersionMoa={dispersionMoa} optic={optic} onDoubleTap={cycleOptic}/><div className="scope-hud"><span>{activeMag}× · {optic.focalPlane}</span><span>{targetSizeIn} IN {targetStyle.toUpperCase()}</span><span>{inputs.rangeYd} YD</span></div><span className="scope-caption">{optic.name.toUpperCase()} · REPRESENTATIVE RETICLE</span></div>
         </section>
         <section className="panel wind-bar">
           <div className="wind-bar-compass">
@@ -729,6 +741,7 @@ function Sessions({ sessions, onLoad, onClear }: { sessions: Session[]; onLoad: 
 
 export default function Home() {
   const [view, setView] = useState<View>('solver');
+  const [theme, setTheme] = useState<'default' | 'night' | 'day'>('default');
   const [inputs, setInputs] = useState<BallisticInputs>(defaultInputs);
   const [opticId, setOpticId] = useState(OPTIC_PRESETS[0].id);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -753,6 +766,8 @@ export default function Home() {
       if (savedBullets) setCustomBullets(parseBullets(JSON.parse(savedBullets)).map((bullet) => ({ ...bullet, custom: true })));
       const savedProfiles = localStorage.getItem('odin:profiles');
       if (savedProfiles) { const parsed = JSON.parse(savedProfiles); if (Array.isArray(parsed)) setUserProfiles(parsed.filter((entry) => entry && entry.patch && typeof entry.patch.profileName === 'string').map((entry) => ({ ...entry, builtIn: false }))); }
+      const savedTheme = localStorage.getItem('odin:theme');
+      if (savedTheme === 'night' || savedTheme === 'day') setTheme(savedTheme);
     } catch {} finally { storageReady.current = true; }
   }); }, []);
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
@@ -790,6 +805,11 @@ export default function Home() {
   }, []);
   useEffect(() => { if (storageReady.current) safeWrite('odin:inputs', JSON.stringify(inputs)); }, [inputs]);
   useEffect(() => { if (storageReady.current) safeWrite('odin:optic', opticId); }, [opticId]);
+  useEffect(() => {
+    if (theme === 'default') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('odin:theme', theme); } catch {}
+  }, [theme]);
   const persistSessions = (next: Session[]) => { setSessions(next); return safeWrite('odin:sessions', JSON.stringify(next)); };
   const allProfiles = useMemo(() => [...BUILTIN_PROFILES, ...userProfiles], [userProfiles]);
   const persistProfiles = (next: Profile[]) => { setUserProfiles(next); return safeWrite('odin:profiles', JSON.stringify(next)); };
@@ -851,9 +871,11 @@ export default function Home() {
     const payload = { product: 'ODIN Ballistics Lab', schemaVersion: 2, exportedAt: new Date().toISOString(), currentInputs: inputs, currentOpticId: opticId, profiles: userProfiles, customBullets, sessions };
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `odin-backup-${new Date().toISOString().slice(0, 10)}.json`);
   };
+  const cycleTheme = () => setTheme((t) => t === 'default' ? 'night' : t === 'night' ? 'day' : 'default');
+  const themeLabel = theme === 'night' ? 'NIGHT' : theme === 'day' ? 'DAY' : 'SCOPE';
   return <main className="app-shell">
-    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
-    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass}/>}
+    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={cycleTheme}>{themeLabel}</button><button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
+    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} onProfilesOpen={() => setView('profiles')}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine · build {process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev'}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
