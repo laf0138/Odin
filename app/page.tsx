@@ -50,29 +50,15 @@ const OPTIC_PRESETS: OpticPreset[] = [
 ];
 
 // --- Target SVG silhouettes ---
-const ELK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 370">
-  <ellipse cx="210" cy="360" rx="125" ry="10" fill="#0a0a0a"/>
-  <path d="M108,232 L102,338 L116,338 L122,232Z" fill="#111"/>
-  <path d="M138,236 L134,338 L148,338 L150,236Z" fill="#111"/>
-  <path d="M270,234 L264,338 L278,338 L282,234Z" fill="#111"/>
-  <path d="M298,232 L294,338 L308,338 L310,232Z" fill="#111"/>
-  <ellipse cx="218" cy="188" rx="118" ry="62" fill="#111" transform="rotate(-5 218 188)"/>
-  <path d="M128,165 C118,148 104,132 92,118 C88,112 92,104 100,106 C106,100 116,102 118,110 C124,104 134,106 134,114 C138,130 140,152 136,170Z" fill="#111"/>
-  <path d="M92,118 C84,106 74,92 72,78 C68,68 76,60 84,64 C88,56 98,56 100,66 C104,80 102,100 92,118Z" fill="#111"/>
-  <path d="M72,78 C62,72 52,80 50,90 C58,96 68,88 72,78Z" fill="#111"/>
-  <path d="M100,118 C104,132 100,148 94,158 C102,158 110,150 112,140Z" fill="#111"/>
-  <path d="M84,64 Q68,44 52,22 Q42,8 36,0" fill="none" stroke="#111" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M88,60 Q88,38 96,18 Q104,2 112,−6" fill="none" stroke="#111" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M74,80 Q58,70 46,58" fill="none" stroke="#111" stroke-width="7" stroke-linecap="round"/>
-  <path d="M64,58 Q48,48 36,38" fill="none" stroke="#111" stroke-width="6" stroke-linecap="round"/>
-  <path d="M52,36 Q38,24 26,16" fill="none" stroke="#111" stroke-width="5" stroke-linecap="round"/>
-  <path d="M42,16 Q32,6 28,−4" fill="none" stroke="#111" stroke-width="4" stroke-linecap="round"/>
-  <path d="M36,0 Q28,−10 32,−20" fill="none" stroke="#111" stroke-width="4" stroke-linecap="round"/>
-  <path d="M92,68 Q106,58 118,48" fill="none" stroke="#111" stroke-width="7" stroke-linecap="round"/>
-  <path d="M92,46 Q106,34 120,26" fill="none" stroke="#111" stroke-width="6" stroke-linecap="round"/>
-  <path d="M96,26 Q110,14 124,8" fill="none" stroke="#111" stroke-width="5" stroke-linecap="round"/>
-  <path d="M100,10 Q114,0 126,−6" fill="none" stroke="#111" stroke-width="4" stroke-linecap="round"/>
-  <path d="M112,−6 Q120,−14 126,−20" fill="none" stroke="#111" stroke-width="4" stroke-linecap="round"/>
+const ELK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <ellipse cx="100" cy="100" rx="72" ry="52" fill="none" stroke="#111" stroke-width="3"/>
+  <ellipse cx="100" cy="100" rx="50" ry="36" fill="none" stroke="#111" stroke-width="2.5"/>
+  <ellipse cx="100" cy="100" rx="28" ry="20" fill="none" stroke="#111" stroke-width="2"/>
+  <ellipse cx="100" cy="100" rx="10" ry="7" fill="#111"/>
+  <line x1="100" y1="42" x2="100" y2="58" stroke="#111" stroke-width="2"/>
+  <line x1="100" y1="142" x2="100" y2="158" stroke="#111" stroke-width="2"/>
+  <line x1="22" y1="100" x2="38" y2="100" stroke="#111" stroke-width="2"/>
+  <line x1="162" y1="100" x2="178" y2="100" stroke="#111" stroke-width="2"/>
 </svg>`;
 
 const PAPER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 200"><rect width="120" height="200" rx="3" fill="#d5c9a2" stroke="#3a3020" stroke-width="2"/><ellipse cx="60" cy="28" rx="17" ry="19" fill="#2a2218"/><path d="M 44 44 C 30 52 18 68 16 92 L 16 162 L 104 162 L 104 92 C 102 68 90 52 76 44 C 72 56 66 62 60 62 C 54 62 48 56 44 44 Z" fill="#2a2218"/><rect x="36" y="158" width="19" height="38" rx="4" fill="#2a2218"/><rect x="65" y="158" width="19" height="38" rx="4" fill="#2a2218"/><ellipse cx="60" cy="108" rx="34" ry="46" fill="none" stroke="#2a2218" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="26" ry="35" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="18" ry="24" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="11" ry="15" fill="none" stroke="#1a120a" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="5" ry="7" fill="none" stroke="#1a120a" stroke-width="1.8"/><text x="96" y="78" font-size="9" fill="#2a2218" font-family="Arial">6</text><text x="88" y="90" font-size="9" fill="#2a2218" font-family="Arial">7</text><text x="80" y="100" font-size="9" fill="#2a2218" font-family="Arial">8</text><text x="72" y="110" font-size="9" fill="#1a120a" font-family="Arial" font-weight="bold">9</text><text x="65" y="112" font-size="8" fill="#1a120a" font-family="Arial" font-weight="bold">10</text></svg>`;
@@ -276,9 +262,9 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
       { const img = _svgCache['paper']; const sc = Math.min(Math.max(targetRadius * 3.2, 70), radius * .7) / 120;
         if (img) ctx.drawImage(img, tx - 60 * sc, ty - 108 * sc, 120 * sc, 200 * sc); }
     } else if (targetStyle === 'game') {
-      // Elk: bugling bull SVG — shoulder vitals near SVG(200,190), viewBox 420×370
+      // Game: concentric ring vital-zone target — center at SVG(100,100), viewBox 200×200
       { const img = _svgCache['elk']; const sc = Math.min(Math.max(targetRadius * 3.0, 80), radius * .82) / 210;
-        if (img) ctx.drawImage(img, tx - 148 * sc, ty - 141 * sc, 310 * sc, 274 * sc); }
+        if (img) ctx.drawImage(img, tx - 100 * sc, ty - 100 * sc, 200 * sc, 200 * sc); }
     } else {
       // Comp: kneeling shooter SVG — torso center at SVG(62,80), viewBox 200×160
       { const img = _svgCache['comp']; const sc = Math.min(Math.max(targetRadius * 3.0, 70), radius * .75) / 200;
