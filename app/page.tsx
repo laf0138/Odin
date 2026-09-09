@@ -94,10 +94,10 @@ function WindRose({ windClock, windSpeedMph }: { windClock: number; windSpeedMph
       <text x={9} y={31} textAnchor="middle" fontSize="7" fill="#334d44">W</text>
       <text x={49} y={31} textAnchor="middle" fontSize="7" fill="#334d44">E</text>
       {hasWind ? <>
-        <circle cx={fx} cy={fy} r="3" fill="var(--accent)" opacity=".6"/>
-        <line x1={fx} y1={fy} x2={ax} y2={ay} stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round"/>
-        <polygon points={`${ax},${ay} ${ax-uy*4-ux*5},${ay+ux*4-uy*5} ${ax+uy*4-ux*5},${ay-ux*4-uy*5}`} fill="var(--accent)"/>
-      </> : <circle cx={cx} cy={cy} r="3" fill="var(--muted)" opacity=".5"/>}
+        <circle cx={fx} cy={fy} r="3" fill="#fff" opacity=".7"/>
+        <line x1={fx} y1={fy} x2={ax} y2={ay} stroke="#fff" strokeWidth="2.5" strokeLinecap="round"/>
+        <polygon points={`${ax},${ay} ${ax-uy*4-ux*5},${ay+ux*4-uy*5} ${ax+uy*4-ux*5},${ay-ux*4-uy*5}`} fill="#fff"/>
+      </> : <circle cx={cx} cy={cy} r="3" fill="#fff" opacity=".35"/>}
     </svg>
   );
 }
