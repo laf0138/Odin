@@ -50,7 +50,39 @@ const OPTIC_PRESETS: OpticPreset[] = [
 ];
 
 // --- Target SVG silhouettes ---
-const ELK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -20 210 250"><rect x="34" y="158" width="13" height="64" rx="5" fill="#111"/><rect x="54" y="160" width="13" height="62" rx="5" fill="#111"/><rect x="110" y="160" width="13" height="64" rx="5" fill="#111"/><rect x="130" y="162" width="13" height="62" rx="5" fill="#111"/><ellipse cx="82" cy="128" rx="70" ry="42" fill="#111" transform="rotate(-6 82 128)"/><ellipse cx="132" cy="90" rx="27" ry="19" fill="#111" transform="rotate(-15 132 90)"/><polygon points="118,112 144,104 160,48 136,40" fill="#111"/><ellipse cx="166" cy="46" rx="23" ry="14" fill="#111" transform="rotate(8 166 46)"/><ellipse cx="186" cy="54" rx="15" ry="9" fill="#111"/><path d="M 156 32 Q 148 12 128 4 Q 108 -4 90 -2 Q 74 2 66 14" fill="none" stroke="#111" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><line x1="146" y1="16" x2="142" y2="-4" stroke="#111" stroke-width="7" stroke-linecap="round"/><line x1="124" y1="6" x2="120" y2="-12" stroke="#111" stroke-width="7" stroke-linecap="round"/><line x1="102" y1="2" x2="98" y2="-16" stroke="#111" stroke-width="6" stroke-linecap="round"/><line x1="80" y1="6" x2="74" y2="-10" stroke="#111" stroke-width="6" stroke-linecap="round"/><line x1="68" y1="16" x2="60" y2="4" stroke="#111" stroke-width="5" stroke-linecap="round"/><path d="M 164 30 Q 170 12 182 4 Q 194 -2 200 8" fill="none" stroke="#111" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><line x1="174" y1="14" x2="176" y2="-2" stroke="#111" stroke-width="5" stroke-linecap="round"/><line x1="188" y1="6" x2="192" y2="-8" stroke="#111" stroke-width="4" stroke-linecap="round"/></svg>`;
+const ELK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 330">
+  <ellipse cx="172" cy="320" rx="118" ry="10" fill="#0d0d0d"/>
+  <path d="M 60,270 L 54,310 L 66,310 L 72,272 Z" fill="#111"/>
+  <path d="M 82,272 L 78,310 L 90,310 L 94,274 Z" fill="#111"/>
+  <path d="M 184,268 L 180,310 L 192,310 L 196,270 Z" fill="#111"/>
+  <path d="M 208,270 L 206,310 L 218,310 L 218,272 Z" fill="#111"/>
+  <path d="M 50,195 C 44,182 44,165 52,152 C 46,140 48,124 58,114 C 52,100 56,84 68,76
+           C 68,64 76,52 88,48 C 88,36 100,26 114,28 C 118,18 130,12 143,16
+           C 150,8 164,6 175,12 C 182,4 197,2 208,10 C 218,4 234,6 242,16
+           C 254,10 270,16 274,28 C 286,28 298,38 298,50 C 310,54 318,66 316,78
+           C 328,84 334,98 330,112 C 340,120 342,136 336,148 C 344,158 342,176 332,184
+           C 336,198 328,214 316,220 C 314,234 302,246 288,248 C 280,258 264,264 250,260
+           C 238,268 220,270 206,264 C 192,272 172,272 158,264 C 144,270 126,268 114,260
+           C 98,262 84,252 78,240 C 64,236 54,222 56,208 C 50,204 48,198 50,195 Z" fill="#111"/>
+  <path d="M 88,48 C 82,42 74,32 68,20 C 72,14 80,10 86,12 C 88,4 96,-2 104,2
+           C 106,-4 116,-8 122,0 C 126,-6 136,-8 140,0 C 144,-4 152,-4 154,4
+           C 152,10 144,14 138,12 C 136,18 126,22 120,18 C 116,24 106,26 100,22
+           C 98,28 90,32 86,28 C 90,36 94,42 96,48 Z" fill="#111"/>
+  <path d="M 86,12 C 80,6 72,-2 78,-12 C 84,-8 86,0 86,12 Z" fill="#111"/>
+  <path d="M 86,12 C 88,2 92,-8 100,-10 C 100,-4 96,4 86,12 Z" fill="#111"/>
+  <path d="M 104,2 C 104,-6 110,-16 118,-16 C 116,-10 112,-2 104,2 Z" fill="#111"/>
+  <path d="M 122,0 C 124,-10 130,-20 140,-22 C 138,-14 132,-6 122,0 Z" fill="#111"/>
+  <path d="M 140,0 C 146,-8 154,-16 162,-14 C 158,-8 152,-2 140,0 Z" fill="#111"/>
+  <path d="M 154,4 C 162,-4 172,-10 180,-6 C 174,0 164,4 154,4 Z" fill="#111"/>
+  <path d="M 86,12 C 78,16 68,18 62,14 C 68,10 78,10 86,12 Z" fill="#111"/>
+  <path d="M 86,28 C 78,32 68,36 60,28 C 66,26 76,26 86,28 Z" fill="#111"/>
+  <path d="M 100,22 C 96,30 90,40 82,42 C 84,36 92,28 100,22 Z" fill="#111"/>
+  <path d="M 120,18 C 120,28 116,38 108,42 C 110,34 114,26 120,18 Z" fill="#111"/>
+  <path d="M 138,12 C 140,22 140,34 132,40 C 132,32 134,22 138,12 Z" fill="#111"/>
+  <path d="M 154,4 C 158,14 158,26 150,32 C 150,24 150,14 154,4 Z" fill="#111"/>
+  <path d="M 68,76 C 62,70 54,58 58,46 C 64,50 68,62 68,76 Z" fill="#111"/>
+  <path d="M 52,152 C 42,148 30,138 32,126 C 40,128 48,140 52,152 Z" fill="#111"/>
+</svg>`;
 
 const PAPER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 200"><rect width="120" height="200" rx="3" fill="#d5c9a2" stroke="#3a3020" stroke-width="2"/><ellipse cx="60" cy="28" rx="17" ry="19" fill="#2a2218"/><path d="M 44 44 C 30 52 18 68 16 92 L 16 162 L 104 162 L 104 92 C 102 68 90 52 76 44 C 72 56 66 62 60 62 C 54 62 48 56 44 44 Z" fill="#2a2218"/><rect x="36" y="158" width="19" height="38" rx="4" fill="#2a2218"/><rect x="65" y="158" width="19" height="38" rx="4" fill="#2a2218"/><ellipse cx="60" cy="108" rx="34" ry="46" fill="none" stroke="#2a2218" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="26" ry="35" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="18" ry="24" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="11" ry="15" fill="none" stroke="#1a120a" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="5" ry="7" fill="none" stroke="#1a120a" stroke-width="1.8"/><text x="96" y="78" font-size="9" fill="#2a2218" font-family="Arial">6</text><text x="88" y="90" font-size="9" fill="#2a2218" font-family="Arial">7</text><text x="80" y="100" font-size="9" fill="#2a2218" font-family="Arial">8</text><text x="72" y="110" font-size="9" fill="#1a120a" font-family="Arial" font-weight="bold">9</text><text x="65" y="112" font-size="8" fill="#1a120a" font-family="Arial" font-weight="bold">10</text></svg>`;
 
@@ -253,9 +285,9 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
       { const img = _svgCache['paper']; const sc = Math.min(Math.max(targetRadius * 3.2, 70), radius * .7) / 120;
         if (img) ctx.drawImage(img, tx - 60 * sc, ty - 108 * sc, 120 * sc, 200 * sc); }
     } else if (targetStyle === 'game') {
-      // Elk: bull elk SVG — shoulder vitals at SVG(132,90+20)=img(132,110), viewBox 210×250
+      // Elk: bugling bull SVG — shoulder vitals at approx SVG(155,185), viewBox 340×330
       { const img = _svgCache['elk']; const sc = Math.min(Math.max(targetRadius * 3.0, 80), radius * .82) / 210;
-        if (img) ctx.drawImage(img, tx - 132 * sc, ty - 110 * sc, 210 * sc, 250 * sc); }
+        if (img) ctx.drawImage(img, tx - 116 * sc, ty - 139 * sc, 255 * sc, 248 * sc); }
     } else {
       // Comp: kneeling shooter SVG — torso center at SVG(62,80), viewBox 200×160
       { const img = _svgCache['comp']; const sc = Math.min(Math.max(targetRadius * 3.0, 70), radius * .75) / 200;
