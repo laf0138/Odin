@@ -457,19 +457,26 @@ type TapHandlers = Record<TapKind, (() => void) | null>;
 /**
  * Detects a firm knock on the device via the accelerometer and reports it as a single or double
  * tap. This is a generic "something hit this case hard" detector, not a true location-aware back
- * tap: the accelerometer cannot tell a knock on the back from one on an edge or the screen. That
- * is fine for a phone mounted on a stock or carrier that only ever gets struck in one place.
+ * tap: the accelerometer cannot tell a knock on the back from one on an edge or the screen.
  * Off until armed. iOS 13+ requires the permission request to come from a user gesture, same
  * constraint as useCompass above. Screens register what each knock does through setHandler, so
- * the hook never holds a stale closure and keeps working across view changes.
+ * the hook never holds a stale closure and keeps working across view changes. While armed it also
+ * exposes a live reading (event count, recent peak, last knock) and an adjustable trigger level so
+ * the sensitivity can be tuned on the actual device.
  */
 function useBackTap() {
   const [status, setStatus] = useState<'idle' | 'active' | 'denied' | 'unavailable'>('idle');
+  const [threshold, setThreshold] = useState(8);
+  const [stats, setStats] = useState({ events: 0, peak: 0 });
+  const [lastTap, setLastTap] = useState<TapKind | null>(null);
   const handlers = useRef<TapHandlers>({ single: null, double: null });
+  const thresholdRef = useRef(threshold);
+  useEffect(() => { thresholdRef.current = threshold; }, [threshold]);
   const lastSpikeAt = useRef(0);
   const pendingSingle = useRef(0);
+  const counters = useRef({ events: 0, peak: 0 });
   const setHandler = useCallback((kind: TapKind, fn: (() => void) | null) => { handlers.current[kind] = fn; }, []);
-  const fire = useCallback((kind: TapKind) => { handlers.current[kind]?.(); }, []);
+  const fire = useCallback((kind: TapKind) => { setLastTap(kind); handlers.current[kind]?.(); }, []);
 
   const start = useCallback(async () => {
     if (typeof DeviceMotionEvent === 'undefined') { setStatus('unavailable'); return; }
@@ -487,15 +494,23 @@ function useBackTap() {
 
   useEffect(() => {
     if (status !== 'active') return;
-    const SPIKE_MS2 = 14; // m/s^2 above gravity: a deliberate knock, not ordinary handling
     const SPIKE_COOLDOWN_MS = 220; // ignores the case ringing right after a knock
     const DOUBLE_TAP_WINDOW_MS = 450;
     const handler = (event: DeviceMotionEvent) => {
+      let magnitude: number | null = null;
       const a = event.acceleration;
-      if (!a || a.x === null || a.y === null || a.z === null) return;
-      const magnitude = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+      if (a && a.x !== null && a.y !== null && a.z !== null) {
+        magnitude = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+      } else {
+        // Some browsers only report acceleration including gravity; subtract 1 g from its length.
+        const g = event.accelerationIncludingGravity;
+        if (g && g.x !== null && g.y !== null && g.z !== null) magnitude = Math.abs(Math.sqrt(g.x * g.x + g.y * g.y + g.z * g.z) - 9.81);
+      }
+      if (magnitude === null) return;
+      counters.current.events += 1;
+      if (magnitude > counters.current.peak) counters.current.peak = magnitude;
       const now = performance.now();
-      if (magnitude < SPIKE_MS2 || now - lastSpikeAt.current < SPIKE_COOLDOWN_MS) return;
+      if (magnitude < thresholdRef.current || now - lastSpikeAt.current < SPIKE_COOLDOWN_MS) return;
       lastSpikeAt.current = now;
       if (pendingSingle.current && now - pendingSingle.current < DOUBLE_TAP_WINDOW_MS) {
         pendingSingle.current = 0;
@@ -508,10 +523,17 @@ function useBackTap() {
       }
     };
     window.addEventListener('devicemotion', handler);
-    return () => window.removeEventListener('devicemotion', handler);
+    // Push the counters to the panel a few times a second; the peak holds for about 2 s.
+    let ticks = 0;
+    const timer = setInterval(() => {
+      setStats({ events: counters.current.events, peak: counters.current.peak });
+      ticks += 1;
+      if (ticks % 7 === 0) counters.current.peak = 0;
+    }, 300);
+    return () => { window.removeEventListener('devicemotion', handler); clearInterval(timer); };
   }, [status, fire]);
 
-  return { start, cancel, status, setHandler };
+  return { start, cancel, status, setHandler, threshold, setThreshold, stats, lastTap };
 }
 type BackTapApi = ReturnType<typeof useBackTap>;
 
@@ -741,6 +763,11 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           {backTap.status === 'active'
             ? <button className="secondary" style={{width:'100%',marginTop:8}} onClick={backTap.cancel}>Disarm</button>
             : <button className="secondary" style={{width:'100%',marginTop:8}} onClick={backTap.start}>Arm back tap</button>}
+          {backTap.status === 'active' && <>
+            <p className="density-note">Sensor: {backTap.stats.events} readings · recent peak {backTap.stats.peak.toFixed(1)} m/s² · last knock: {backTap.lastTap ?? 'none'}. If readings stay at 0, the browser is not delivering motion data.</p>
+            <label className="density-note" style={{display:'block'}}>Trigger at {backTap.threshold} m/s² (lower = more sensitive)
+              <input type="range" min={3} max={20} step={1} value={backTap.threshold} onChange={(e) => backTap.setThreshold(Number(e.target.value))} style={{width:'100%'}}/></label>
+          </>}
           {backTap.status === 'denied' && <p className="density-note">Motion permission denied. Go to Settings → Privacy → Motion &amp; Fitness and allow ODIN, then try again.</p>}
           {backTap.status === 'unavailable' && <p className="density-note">Motion sensing not available on this device.</p>}
         </section>
