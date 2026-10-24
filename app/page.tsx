@@ -451,6 +451,70 @@ function useCompass(onLock: (heading: number) => void) {
 }
 type CompassApi = ReturnType<typeof useCompass>;
 
+type TapKind = 'single' | 'double';
+type TapHandlers = Record<TapKind, (() => void) | null>;
+
+/**
+ * Detects a firm knock on the device via the accelerometer and reports it as a single or double
+ * tap. This is a generic "something hit this case hard" detector, not a true location-aware back
+ * tap: the accelerometer cannot tell a knock on the back from one on an edge or the screen. That
+ * is fine for a phone mounted on a stock or carrier that only ever gets struck in one place.
+ * Off until armed. iOS 13+ requires the permission request to come from a user gesture, same
+ * constraint as useCompass above. Screens register what each knock does through setHandler, so
+ * the hook never holds a stale closure and keeps working across view changes.
+ */
+function useBackTap() {
+  const [status, setStatus] = useState<'idle' | 'active' | 'denied' | 'unavailable'>('idle');
+  const handlers = useRef<TapHandlers>({ single: null, double: null });
+  const lastSpikeAt = useRef(0);
+  const pendingSingle = useRef(0);
+  const setHandler = useCallback((kind: TapKind, fn: (() => void) | null) => { handlers.current[kind] = fn; }, []);
+  const fire = useCallback((kind: TapKind) => { handlers.current[kind]?.(); }, []);
+
+  const start = useCallback(async () => {
+    if (typeof DeviceMotionEvent === 'undefined') { setStatus('unavailable'); return; }
+    const DME = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
+    if (typeof DME.requestPermission === 'function') {
+      try {
+        const result = await DME.requestPermission();
+        if (result !== 'granted') { setStatus('denied'); return; }
+      } catch { setStatus('denied'); return; }
+    }
+    setStatus('active');
+  }, []);
+
+  const cancel = useCallback(() => setStatus('idle'), []);
+
+  useEffect(() => {
+    if (status !== 'active') return;
+    const SPIKE_MS2 = 14; // m/s^2 above gravity: a deliberate knock, not ordinary handling
+    const SPIKE_COOLDOWN_MS = 220; // ignores the case ringing right after a knock
+    const DOUBLE_TAP_WINDOW_MS = 450;
+    const handler = (event: DeviceMotionEvent) => {
+      const a = event.acceleration;
+      if (!a || a.x === null || a.y === null || a.z === null) return;
+      const magnitude = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+      const now = performance.now();
+      if (magnitude < SPIKE_MS2 || now - lastSpikeAt.current < SPIKE_COOLDOWN_MS) return;
+      lastSpikeAt.current = now;
+      if (pendingSingle.current && now - pendingSingle.current < DOUBLE_TAP_WINDOW_MS) {
+        pendingSingle.current = 0;
+        fire('double');
+      } else {
+        const markedAt = now;
+        pendingSingle.current = now;
+        // Wait to see whether a second knock follows before committing to "single".
+        setTimeout(() => { if (pendingSingle.current === markedAt) { pendingSingle.current = 0; fire('single'); } }, DOUBLE_TAP_WINDOW_MS);
+      }
+    };
+    window.addEventListener('devicemotion', handler);
+    return () => window.removeEventListener('devicemotion', handler);
+  }, [status, fire]);
+
+  return { start, cancel, status, setHandler };
+}
+type BackTapApi = ReturnType<typeof useBackTap>;
+
 function ShearAlert({ link }: { link: SensorLinkApi }) {
   if (!link.shear.shear) return null;
   return <section className="warning-panel" role="alert"><b>Wind shear</b><span>{fmt(link.shear.dropMph, 0)} mph collapse off a {fmt(link.shear.baselineMph, 0)} mph baseline with a {fmt(link.shear.pivotDeg, 0)}&deg; pivot in {fmt(link.shear.spanSec, 1)} s. Front boundary or microburst; hold your shot.</span></section>;
@@ -528,9 +592,11 @@ function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExpor
   </section>;
 }
 
-function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; onProfilesOpen: () => void }) {
+function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, onProfilesOpen, backTap }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; onProfilesOpen: () => void; backTap: BackTapApi }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const cycleOptic = () => { const idx = OPTIC_PRESETS.findIndex((p) => p.id === opticId); const next = OPTIC_PRESETS[(idx + 1) % OPTIC_PRESETS.length]; setOpticId(next.id); setMagnification(Math.round((next.minMag + next.maxMag) / 2)); };
+  const { setHandler: setTapHandler } = backTap;
+  useEffect(() => { setTapHandler('single', cycleOptic); return () => setTapHandler('single', null); });
   const profilePressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleProfilePressStart = () => { profilePressTimer.current = setTimeout(() => onProfilesOpen(), 600); };
   const handleProfilePressEnd = () => { if (profilePressTimer.current) { clearTimeout(profilePressTimer.current); profilePressTimer.current = null; } };
@@ -670,6 +736,14 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           {compass.status === 'denied' && <p className="density-note">Motion permission denied. Go to Settings → Privacy → Motion &amp; Fitness and allow ODIN, then try again.</p>}
           {compass.status === 'unavailable' && <p className="density-note">Compass not available on this device — set azimuth manually.</p>}
           <p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
+        <section className="panel"><div className="panel-label">BACK TAP <span className={backTap.status === 'active' ? 'verified' : 'fresh'}>{backTap.status === 'active' ? 'ARMED' : 'OFF'}</span></div>
+          <p className="density-note">One knock on the case: next reticle preset. Two knocks: open Profiles. Off until armed; the on-screen double-tap and press-and-hold keep working either way.</p>
+          {backTap.status === 'active'
+            ? <button className="secondary" style={{width:'100%',marginTop:8}} onClick={backTap.cancel}>Disarm</button>
+            : <button className="secondary" style={{width:'100%',marginTop:8}} onClick={backTap.start}>Arm back tap</button>}
+          {backTap.status === 'denied' && <p className="density-note">Motion permission denied. Go to Settings → Privacy → Motion &amp; Fitness and allow ODIN, then try again.</p>}
+          {backTap.status === 'unavailable' && <p className="density-note">Motion sensing not available on this device.</p>}
+        </section>
       </aside>
       <section className="solution-column">
         <section className="panel reticle-panel">
@@ -874,6 +948,9 @@ export default function Home() {
     });
   }, [inputs.azimuthDeg]);
   const compass = useCompass((heading) => setInputs((current) => ({ ...current, azimuthDeg: heading })));
+  const backTap = useBackTap();
+  const { setHandler: setBackTapHandler } = backTap;
+  useEffect(() => { setBackTapHandler('double', () => setView('profiles')); return () => setBackTapHandler('double', null); }, [setBackTapHandler]);
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
@@ -889,7 +966,7 @@ export default function Home() {
   const themeLabel = theme === 'night' ? 'NIGHT' : theme === 'day' ? 'DAY' : 'SCOPE';
   return <main className="app-shell">
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
-    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} onProfilesOpen={() => setView('profiles')}/>}
+    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} onProfilesOpen={() => setView('profiles')} backTap={backTap}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine · build {process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev'}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
