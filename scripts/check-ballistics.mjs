@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { MAX_RANGE_YD, calculateBallistics, defaultInputs, sanitizeInputs, speedOfSoundFps, trueMuzzleVelocity } from '../app/lib/ballistics.ts';
 
+import { elevationFromDial, rangeCardCsv } from '../app/lib/range-card.ts';
+
 let checks = 0;
 const ok = (condition, message) => { assert.ok(condition, message); checks++; };
 const near = (actual, expected, tolerance, message) =>
@@ -137,6 +139,39 @@ ok(calculateBallistics({ ...seaLevel, rangeYd: 300, currentDialRangeYd: 1800 }).
 
 // The profile name rides with the inputs so sessions and storage keep it.
 assert.equal(calculateBallistics({ ...seaLevel, profileName: 'Ridge / .308' }).target.rangeYd, seaLevel.rangeYd ?? 700, 'profile name does not disturb the solve'); checks++;
+
+// Exercise the same hold and CSV functions used by Workspace. A path-only zero
+// assertion misses this bug because elevation also includes jump and Coriolis.
+for (const patch of [
+  {},
+  { azimuthDeg: 90 },
+  { zeroAtmosphereTracksCurrent: false, zeroTemperatureF: 20, zeroPressureInHg: 29.92 },
+]) {
+  for (const dial of [100, 337, 700, 1500]) {
+    const inputs = { ...defaultInputs, ...patch, currentDialRangeYd: dial };
+    const solution = calculateBallistics(inputs);
+    const { dialedElevationMil, remainingElevationMil } = elevationFromDial(solution, inputs.zeroRangeYd, dial);
+    ok(Math.abs(solution.pointAt(inputs.zeroRangeYd).elevationMil) > 0.1, 'fixture has a material zero-range correction');
+    const expectedDial = dial === inputs.zeroRangeYd ? 0 : solution.pointAt(dial).elevationMil;
+    near(dialedElevationMil, expectedDial, 1e-9, `dial reference at ${dial} yd`);
+    near(remainingElevationMil, solution.target.elevationMil - expectedDial, 1e-9, `remaining hold at ${dial} yd`);
+    if (dial === inputs.zeroRangeYd) {
+      near(remainingElevationMil, solution.target.elevationMil, 1e-9, 'undialed hold retains current-condition corrections');
+    }
+    if (dial === inputs.rangeYd) near(remainingElevationMil, 0, 1e-9, 'dialing the target leaves no hold');
+    if (dial > inputs.rangeYd) ok(remainingElevationMil < 0, 'dialing beyond the target leaves a downward hold');
+    const [header, ...rows] = rangeCardCsv(solution, dialedElevationMil).split('\n').map((line) => line.split(','));
+    assert.equal(header[2], 'additional_from_current_dial_mil'); checks++;
+    assert.equal(rows.length, solution.table.length); checks++;
+    rows.forEach((row, i) => {
+      const point = solution.table[i];
+      assert.equal(row[1], point.elevationMil.toFixed(2)); checks++;
+      assert.equal(row[2], (point.elevationMil - expectedDial).toFixed(2)); checks++;
+      if (dial === inputs.zeroRangeYd) { assert.equal(row[2], row[1]); checks++; }
+      if (point.rangeYd === inputs.rangeYd) { assert.equal(row[2], remainingElevationMil.toFixed(2)); checks++; }
+    });
+  }
+}
 
 /* ------------------------------------------------------------------ *
  * 8. Hostile inputs must never yield NaN
