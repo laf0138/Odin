@@ -13,8 +13,9 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "check:ballistics": "node --experimental-strip-types scripts/check-ballistics.mjs",
     "check:bullets": "node --experimental-strip-types scripts/check-bullets.mjs",
-    "check": "npm run check:ballistics && npm run check:bullets && npm run check:sensors",
-    "check:sensors": "node --experimental-strip-types scripts/check-sensors.mjs"
+    "check": "npm run check:ballistics && npm run check:bullets && npm run check:sensors && npm run check:workspace",
+    "check:sensors": "node --experimental-strip-types scripts/check-sensors.mjs",
+    "check:workspace": "node --experimental-strip-types scripts/check-workspace.mjs"
   },
   "dependencies": {
     "next": "16.2.6",

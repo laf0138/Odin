@@ -4,23 +4,24 @@ import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } 
 import { BallisticInputs, BallisticSolution, MAX_RANGE_YD, calculateBallistics, defaultInputs, trueMuzzleVelocity } from './lib/ballistics';
 import { elevationFromDial, rangeCardCsv } from './lib/range-card';
 import { Bullet, bulletDisplayName, bulletKey, bulletLabel, manufacturersOf, matchesCaliber, mergeBullets, parseBullets } from './lib/bullets';
+import { BackupManager, SessionReview } from './session-data';
+import { createWorkspaceBackup, parseWorkspaceBackup, PROFILE_FIELDS, RECOVERY_KEY, replaceWorkspace, WORKSPACE_KEY, writeWorkspace } from './lib/workspace-data';
+import type { Profile, ProfilePatch, Session, Theme, WorkspaceBackup, WorkspaceData } from './lib/workspace-data';
 import { SensorReading, clockFromBearing, detectWindShear, parseSensorPayload, trimSamples } from './lib/sensors';
 
-type View = 'solver' | 'setup' | 'card' | 'profiles' | 'sessions';
+type View = 'solver' | 'setup' | 'card' | 'profiles' | 'sessions' | 'backup';
+const BUILD_VERSION = process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev';
 type ReticleMode = 'hold' | 'dial';
 type TargetStyle = 'steel' | 'paper' | 'game' | 'comp';
 type ReticleFamily = 'mil-tree' | 'mil-crosshair' | 'bdc' | 'duplex' | 'red-dot';
 type OpticPreset = { id: string; name: string; detail: string; focalPlane: 'FFP' | 'SFP'; unit: 'MIL' | 'MOA'; clickValue: number; minMag: number; maxMag: number; reticle: ReticleFamily };
-type Session = { id: string; createdAt: string; inputs: BallisticInputs; opticId?: string; elevation: number; windage: number };
 
 /**
  * A profile is the rifle and its load: everything that stays true when you walk to a different
  * firing point. Environment, wind, target range and turret state are deliberately excluded so
  * loading a profile mid-string never discards the conditions you just measured.
  */
-const PROFILE_FIELDS = ['profileName', 'bulletName', 'muzzleVelocityFps', 'ballisticCoefficient', 'bulletWeightGr', 'bulletDiameterIn', 'bulletLengthIn', 'twistRateIn', 'sightHeightIn', 'opticTravelMil', 'zeroRangeYd', 'muzzleVelocityRefTempF', 'powderSensitivityFpsPerF', 'muzzleVelocitySdFps', 'zeroAtmosphereTracksCurrent', 'zeroTemperatureF', 'zeroPressureInHg', 'zeroHumidityPct'] as const;
-type ProfilePatch = Pick<BallisticInputs, typeof PROFILE_FIELDS[number]>;
-type Profile = { id: string; builtIn: boolean; patch: ProfilePatch };
+
 
 const profilePatchFrom = (inputs: BallisticInputs, name: string): ProfilePatch => {
   const patch = {} as ProfilePatch;
@@ -130,9 +131,7 @@ function newId() {
   return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function safeWrite(key: string, value: string) {
-  try { localStorage.setItem(key, value); return true; } catch { return false; }
-}
+
 
 /**
  * Redraws on element resize as well as on data change. Sizing the backing store once on mount
@@ -347,7 +346,8 @@ function useSensorLink(onApply: (reading: SensorReading) => void) {
     return () => { stopped = true; clearInterval(handle); };
   }, [live, endpoint, intervalSec]);
 
-  return { endpoint, setEndpoint, intervalSec, setIntervalSec, live, setLive, autoApply, setAutoApply, samples, status, setStatus, accept,
+  const pause = () => { autoRef.current = false; setLive(false); setAutoApply(false); };
+  return { endpoint, setEndpoint, intervalSec, setIntervalSec, live, setLive, autoApply, setAutoApply, pause, samples, status, setStatus, accept,
     latest: samples[samples.length - 1], shear: detectWindShear(samples) };
 }
 
@@ -360,14 +360,23 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
   const [status, setStatus] = useState<'idle' | 'locating' | 'fetching' | 'ready' | 'error'>('idle');
   const [source, setSource] = useState<'gps+weather' | 'gps-only' | null>(null);
   const [note, setNote] = useState('');
+  const generation = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const cancel = useCallback(() => {
+    generation.current++; controller.current?.abort(); setStatus('idle'); setSource(null); setNote('');
+  }, []);
+  useEffect(() => () => { generation.current++; controller.current?.abort(); }, []);
   const applyRef = useRef(onApply);
   useEffect(() => { applyRef.current = onApply; });
 
   const refresh = useCallback(() => {
     if (!navigator.geolocation) { setStatus('error'); setNote('Geolocation is not available on this device.'); return; }
+    const request = ++generation.current;
+    controller.current?.abort(); controller.current = new AbortController();
     setStatus('locating');
     navigator.geolocation.getCurrentPosition(
       async (position) => {
+        if (request !== generation.current) return;
         const { latitude, longitude, altitude } = position.coords;
         const patch: Partial<BallisticInputs> = { latitudeDeg: Math.round(latitude * 10) / 10 };
         if (altitude !== null) patch.altitudeFt = Math.round(altitude * 3.28084);
@@ -375,9 +384,10 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
           setStatus('fetching');
           try {
             const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(4)}&longitude=${longitude.toFixed(4)}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&timezone=auto`;
-            const res = await fetch(url);
+            const res = await fetch(url, { signal: controller.current?.signal });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const c = ((await res.json()) as Record<string, unknown>)['current'] as Record<string, number | null> ?? {};
+            if (request !== generation.current) return;
             if (c.temperature_2m != null) patch.temperatureF = Math.round(c.temperature_2m * 10) / 10;
             if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
             if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
@@ -385,15 +395,18 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
             if (c.wind_direction_10m != null) { patch.windFromDeg = c.wind_direction_10m; patch.windClock = clockFromBearing(c.wind_direction_10m, azimuthDeg); }
             setSource('gps+weather'); setNote(`GPS + weather · ${latitude.toFixed(3)}°N ${Math.abs(longitude).toFixed(3)}°${longitude >= 0 ? 'E' : 'W'}`);
           } catch {
+            if (request !== generation.current) return;
             setSource('gps-only'); setNote(`GPS only · weather unavailable · ${latitude.toFixed(3)}°N`);
           }
         } else {
           setSource('gps-only'); setNote(`GPS only · offline · ${latitude.toFixed(3)}°N`);
         }
+        if (request !== generation.current) return;
         applyRef.current(patch);
         setStatus('ready');
       },
       (err) => {
+        if (request !== generation.current) return;
         setStatus('error');
         setNote(err.code === 1 ? 'Location permission denied — allow it in Safari Settings → ODIN.' : 'Could not acquire location. Try again.');
       },
@@ -401,7 +414,7 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
     );
   }, [azimuthDeg]);
 
-  return { refresh, status, source, note };
+  return { refresh, cancel, status, source, note };
 }
 type LocationWeatherApi = ReturnType<typeof useLocationWeather>;
 
@@ -746,14 +759,14 @@ function Profiles({ inputs, profiles, onApply, onSaveCurrent, onDelete }: { inpu
   </section>;
 }
 
-function Sessions({ sessions, onLoad, onClear }: { sessions: Session[]; onLoad: (session: Session) => void; onClear: () => void }) {
+function Sessions({ sessions, onLoad, onClear, current, onSave }: { sessions: Session[]; onLoad: (session: Session) => void; onClear: () => void; current: WorkspaceData; onSave: () => void }) {
   const confirmClear = () => { if (window.confirm(`Delete all ${sessions.length} saved sessions? This cannot be undone.`)) onClear(); };
-  return <section className="library-view"><div className="library-title"><div><p className="eyebrow">SESSION LOG</p><h1>Reproducible by design.</h1><p className="subtle">Each saved result preserves the exact inputs used to calculate it.</p></div>{sessions.length > 0 && <button className="secondary danger" onClick={confirmClear}>Clear all</button>}</div><div className="session-list">{sessions.length === 0 ? <div className="empty-state"><span>◎</span><h2>No saved sessions</h2><p>Save a solution to preserve its complete input state here.</p></div> : sessions.map((session) => <button className="session-row" key={session.id} onClick={() => onLoad(session)}><span>{new Date(session.createdAt).toLocaleDateString()}<small>{new Date(session.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></span><b>{session.inputs.rangeYd} yd</b><span>{fmt(session.elevation, 1)} MIL elev</span><span>{fmt(Math.abs(session.windage), 1)} MIL wind</span><i>Load →</i></button>)}</div></section>;
+  return <section className="library-view"><div className="library-title"><div><p className="eyebrow">SESSION LOG</p><h1>Review &amp; saved sessions</h1><p className="subtle">Compare settings, preserve snapshots, and reopen saved inputs.</p></div>{sessions.length > 0 && <button className="secondary danger" onClick={confirmClear}>Clear all</button>}</div><SessionReview current={current} sessions={sessions} opticName={(id) => OPTIC_PRESETS.find((optic) => optic.id === id)?.name ?? id} appVersion={BUILD_VERSION} onSave={onSave}/><h2 className="saved-sessions-heading">Saved snapshots</h2><div className="session-list">{sessions.length === 0 ? <div className="empty-state"><span>◎</span><h2>No saved sessions</h2><p>Save a solution to preserve its complete input state here.</p></div> : sessions.map((session) => <button className="session-row" key={session.id} onClick={() => onLoad(session)}><span>{new Date(session.createdAt).toLocaleDateString()}<small>{new Date(session.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></span><b>{session.inputs.rangeYd} yd</b><span>{fmt(session.elevation, 1)} MIL elev</span><span>{fmt(Math.abs(session.windage), 1)} MIL wind</span><i>Load →</i></button>)}</div></section>;
 }
 
 export default function Home() {
   const [view, setView] = useState<View>('solver');
-  const [theme, setTheme] = useState<'default' | 'night' | 'day'>('default');
+  const [theme, setTheme] = useState<Theme>('default');
   const [inputs, setInputs] = useState<BallisticInputs>(defaultInputs);
   const [opticId, setOpticId] = useState(OPTIC_PRESETS[0].id);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -762,26 +775,49 @@ export default function Home() {
   const [customBullets, setCustomBullets] = useState<Bullet[]>([]);
   const [toast, setToast] = useState('');
   const [updateReady, setUpdateReady] = useState(false);
-  const storageReady = useRef(false);
+  const [storageReady, setStorageReady] = useState(false);
+  const [storageIssue, setStorageIssue] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
+  const restoredDirection = useRef<number | undefined>(undefined);
+  const [recovery, setRecovery] = useState<WorkspaceBackup | null>(null);
+  const workspace = useMemo<WorkspaceData>(() => ({ currentInputs: inputs, currentOpticId: opticId, profiles: userProfiles, customBullets, sessions, theme }), [inputs, opticId, userProfiles, customBullets, sessions, theme]);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const solution = useMemo(() => calculateBallistics(inputs), [inputs]);
   const flash = (message: string) => { setToast(message); if (toastTimer.current) clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(''), 2400); };
   useEffect(() => { queueMicrotask(() => {
     try {
-      const stored = localStorage.getItem('odin:sessions');
-      if (stored) { const parsed = JSON.parse(stored); if (Array.isArray(parsed)) setSessions(parsed.filter((entry) => entry && typeof entry === 'object' && entry.inputs)); }
-      const savedInputs = localStorage.getItem('odin:inputs');
-      if (savedInputs) setInputs({ ...defaultInputs, ...JSON.parse(savedInputs) });
-      const savedOptic = localStorage.getItem('odin:optic');
-      if (savedOptic && OPTIC_PRESETS.some((preset) => preset.id === savedOptic)) setOpticId(savedOptic);
-      const savedBullets = localStorage.getItem('odin:bullets');
-      if (savedBullets) setCustomBullets(parseBullets(JSON.parse(savedBullets)).map((bullet) => ({ ...bullet, custom: true })));
-      const savedProfiles = localStorage.getItem('odin:profiles');
-      if (savedProfiles) { const parsed = JSON.parse(savedProfiles); if (Array.isArray(parsed)) setUserProfiles(parsed.filter((entry) => entry && entry.patch && typeof entry.patch.profileName === 'string').map((entry) => ({ ...entry, builtIn: false }))); }
-      const savedTheme = localStorage.getItem('odin:theme');
-      if (savedTheme === 'night' || savedTheme === 'day') setTheme(savedTheme);
-    } catch {} finally { storageReady.current = true; }
+      const raw = localStorage.getItem(WORKSPACE_KEY);
+      const legacy = (key: string, fallback: unknown) => { const value = localStorage.getItem(key); return value === null ? fallback : JSON.parse(value); };
+      const payload = raw ? JSON.parse(raw) : {
+        product: 'ODIN Ballistics Lab', schemaVersion: 3, exportedAt: new Date().toISOString(),
+        currentInputs: legacy('odin:inputs', defaultInputs), currentOpticId: localStorage.getItem('odin:optic') ?? OPTIC_PRESETS[0].id,
+        profiles: legacy('odin:profiles', []), customBullets: legacy('odin:bullets', []), sessions: legacy('odin:sessions', []), theme: localStorage.getItem('odin:theme') ?? 'default',
+      };
+      const { data } = parseWorkspaceBackup(payload, defaultInputs, OPTIC_PRESETS.map((optic) => optic.id));
+      restoredDirection.current = data.currentInputs.azimuthDeg;
+      setInputs(data.currentInputs); setOpticId(data.currentOpticId); setUserProfiles(data.profiles);
+      setCustomBullets(data.customBullets); setSessions(data.sessions); setTheme(data.theme);
+      const previous = localStorage.getItem(RECOVERY_KEY);
+      if (previous) { try { setRecovery(parseWorkspaceBackup(JSON.parse(previous), defaultInputs, OPTIC_PRESETS.map((optic) => optic.id)).data); } catch {} }
+    } catch {
+      setLoadFailed(true); setStorageIssue('Saved data could not be loaded. It has not been overwritten. Use Backup & restore to recover from a file.');
+    } finally { setStorageReady(true); }
   }); }, []);
+  useEffect(() => {
+    if (!storageReady || loadFailed) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try { writeWorkspace(localStorage, createWorkspaceBackup(workspace, BUILD_VERSION)); setStorageIssue(''); }
+      catch { setStorageIssue('Changes are held in memory only. Device storage is unavailable or full. Download a backup before closing Odin.'); }
+    });
+    return () => { active = false; };
+  }, [workspace, storageReady, loadFailed]);
+  const persistWorkspace = (patch: Partial<WorkspaceData>) => {
+    if (loadFailed) return false;
+    try { writeWorkspace(localStorage, createWorkspaceBackup({ ...workspace, ...patch }, BUILD_VERSION)); return true; }
+    catch { setStorageIssue('Changes are held in memory only. Download a backup before closing Odin.'); return false; }
+  };
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
   // Switching views kept the previous scroll offset, so the solver opened part-way down the page.
   useEffect(() => { window.scrollTo({ top: 0 }); }, [view]);
@@ -815,16 +851,13 @@ export default function Home() {
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
-  useEffect(() => { if (storageReady.current) safeWrite('odin:inputs', JSON.stringify(inputs)); }, [inputs]);
-  useEffect(() => { if (storageReady.current) safeWrite('odin:optic', opticId); }, [opticId]);
   useEffect(() => {
     if (theme === 'default') document.documentElement.removeAttribute('data-theme');
     else document.documentElement.dataset.theme = theme;
-    try { localStorage.setItem('odin:theme', theme); } catch {}
   }, [theme]);
-  const persistSessions = (next: Session[]) => { setSessions(next); return safeWrite('odin:sessions', JSON.stringify(next)); };
+  const persistSessions = (next: Session[]) => { setSessions(next); return persistWorkspace({ sessions: next }); };
   const allProfiles = useMemo(() => [...BUILTIN_PROFILES, ...userProfiles], [userProfiles]);
-  const persistProfiles = (next: Profile[]) => { setUserProfiles(next); return safeWrite('odin:profiles', JSON.stringify(next)); };
+  const persistProfiles = (next: Profile[]) => { setUserProfiles(next); return persistWorkspace({ profiles: next }); };
   const saveCurrentProfile = (name: string) => {
     const patch = profilePatchFrom(inputs, name);
     const next = [...userProfiles.filter((profile) => profile.patch.profileName.toLowerCase() !== name.toLowerCase()), { id: newId(), builtIn: false, patch }];
@@ -832,7 +865,7 @@ export default function Home() {
     flash(persistProfiles(next) ? `Saved “${name}”` : 'Profile held in memory — device storage unavailable');
   };
   const bullets = useMemo(() => mergeBullets(catalogue, customBullets), [catalogue, customBullets]);
-  const persistBullets = (next: Bullet[]) => { setCustomBullets(next); return safeWrite('odin:bullets', JSON.stringify(next)); };
+  const persistBullets = (next: Bullet[]) => { setCustomBullets(next); return persistWorkspace({ customBullets: next }); };
   const pickBullet = (bullet: Bullet) => setInputs((current) => ({
     ...current,
     bulletName: bulletDisplayName(bullet),
@@ -873,6 +906,11 @@ export default function Home() {
   const locationWeather = useLocationWeather(inputs.azimuthDeg, (patch) => setInputs((current) => ({ ...current, ...patch })));
   // When azimuth changes, re-derive windClock from the stored raw bearing so the crosswind direction stays correct.
   useEffect(() => {
+    if (restoredDirection.current !== undefined) {
+      const restored = restoredDirection.current === inputs.azimuthDeg;
+      restoredDirection.current = undefined;
+      if (restored) return;
+    }
     setInputs((current) => {
       if (current.windFromDeg == null) return current;
       return { ...current, windClock: clockFromBearing(current.windFromDeg, current.azimuthDeg) };
@@ -882,21 +920,36 @@ export default function Home() {
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
-    const next = [{ id: newId(), createdAt: new Date().toISOString(), inputs, opticId, elevation: solution.target.elevationMil, windage: solution.target.windageMil }, ...sessions].slice(0, 30);
+    if (sessions.length >= 10000) { flash('Snapshot limit reached. Download a backup before clearing old sessions.'); return; }
+    const next = [{ id: newId(), createdAt: new Date().toISOString(), inputs, opticId, appVersion: BUILD_VERSION, elevation: solution.target.elevationMil, windage: solution.target.windageMil }, ...sessions];
     flash(persistSessions(next) ? 'Session saved on this device' : 'Session held in memory — device storage unavailable');
   };
-  const loadSession = (session: Session) => { setInputs({ ...defaultInputs, ...session.inputs }); if (session.opticId) setOpticId(session.opticId); setView('solver'); flash('Saved inputs restored'); };
-  const downloadBackup = () => {
-    const payload = { product: 'ODIN Ballistics Lab', schemaVersion: 2, exportedAt: new Date().toISOString(), currentInputs: inputs, currentOpticId: opticId, profiles: userProfiles, customBullets, sessions };
-    downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `odin-backup-${new Date().toISOString().slice(0, 10)}.json`);
+  const loadSession = (session: Session) => { link.pause(); locationWeather.cancel(); compass.cancel(); restoredDirection.current = session.inputs.azimuthDeg; setInputs({ ...defaultInputs, ...session.inputs }); if (session.opticId) setOpticId(session.opticId); setView('solver'); flash('Saved inputs restored'); };
+  const downloadBackup = (saved?: WorkspaceBackup) => {
+    const payload = saved ?? createWorkspaceBackup(workspace, BUILD_VERSION);
+    downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `odin-${saved ? 'recovery' : 'backup'}-${new Date().toISOString().slice(0, 10)}.json`);
+  };
+  const restoreBackup = (data: WorkspaceBackup) => {
+    const previous = createWorkspaceBackup(workspace, BUILD_VERSION);
+    try {
+      replaceWorkspace(localStorage, data, previous);
+    } catch { throw new Error('Restore could not be saved. Your current workspace was kept. Free device storage and try again.'); }
+    link.pause(); locationWeather.cancel(); compass.cancel();
+    restoredDirection.current = data.currentInputs.azimuthDeg;
+    setRecovery(previous); setInputs(data.currentInputs); setOpticId(data.currentOpticId); setUserProfiles(data.profiles);
+    setCustomBullets(data.customBullets); setSessions(data.sessions); setTheme(data.theme); setStorageIssue(''); setLoadFailed(false);
   };
   const cycleTheme = () => setTheme((t) => t === 'default' ? 'night' : t === 'night' ? 'day' : 'default');
   const themeLabel = theme === 'night' ? 'NIGHT' : theme === 'day' ? 'DAY' : 'SCOPE';
   return <main className="app-shell">
-    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
+    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><button className="backup-button data-toggle" onClick={() => setView('backup')}>Backup &amp; restore</button><div className="top-actions"><span className="sync-dot"/> Offline ready <span className="unit-chip">IMPERIAL</span></div></header>
+    {storageIssue && <div className="storage-notice" role="alert">{storageIssue}<button className="secondary" onClick={() => setView('backup')}>Backup &amp; restore</button></div>}
+    {!storageReady ? <p className="storage-loading" role="status">Loading your saved workspace…</p> : <>
     {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} onProfilesOpen={() => setView('profiles')}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
-    {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
+    {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])} current={workspace} onSave={saveSession}/>}
+    {view === 'backup' && <BackupManager current={workspace} defaults={defaultInputs} opticIds={OPTIC_PRESETS.map((optic) => optic.id)} recovery={recovery} onDownload={downloadBackup} onRestore={restoreBackup}/>}
+    </>}
     <footer><span>ODIN Engine · build {process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev'}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
     {updateReady && <div className="toast update-toast" role="status">A newer build is installed. <button onClick={() => window.location.reload()}>Reload</button></div>}{toast && <div className="toast" role="status">✓ {toast}</div>}
   </main>;
