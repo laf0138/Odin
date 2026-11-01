@@ -452,6 +452,119 @@ function useCompass(onLock: (heading: number) => void) {
 }
 type CompassApi = ReturnType<typeof useCompass>;
 
+/**
+ * One-tap alignment: 3-second countdown, then simultaneously captures compass
+ * heading (azimuth), device pitch (incline angle), GPS position, and weather.
+ * Must be started from a user-gesture handler for the iOS orientation permission.
+ */
+function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
+  const [phase, setPhase] = useState<'idle' | 'countdown' | 'acquiring' | 'done' | 'error'>('idle');
+  const [countdown, setCountdown] = useState(3);
+  const [note, setNote] = useState('');
+  const applyRef = useRef(onApply);
+  useEffect(() => { applyRef.current = onApply; });
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const start = useCallback(async () => {
+    if (phase === 'countdown' || phase === 'acquiring') return;
+    // iOS 13+ requires permission for DeviceOrientationEvent from a gesture.
+    if (typeof DeviceOrientationEvent !== 'undefined') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const DOE = DeviceOrientationEvent as any;
+      if (typeof DOE.requestPermission === 'function') {
+        try {
+          const result = await DOE.requestPermission();
+          if (result !== 'granted') { setPhase('error'); setNote('Motion permission denied — allow it in Safari Settings.'); return; }
+        } catch { setPhase('error'); setNote('Motion permission denied.'); return; }
+      }
+    }
+    setPhase('countdown'); setCountdown(3);
+    let tick = 3;
+    const interval = setInterval(() => {
+      tick -= 1;
+      setCountdown(tick);
+      if (tick <= 0) {
+        clearInterval(interval);
+        setPhase('acquiring');
+        capture();
+      }
+    }, 1000);
+    timerRef.current = interval as unknown as ReturnType<typeof setTimeout>;
+  }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const capture = useCallback(() => {
+    const patch: Partial<BallisticInputs> = {};
+
+    // Read compass + incline from one orientation event.
+    const orientationPromise = new Promise<void>((resolve) => {
+      const handler = (event: DeviceOrientationEvent) => {
+        window.removeEventListener('deviceorientation', handler, true);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const h = (event as any).webkitCompassHeading;
+        if (typeof h === 'number' && Number.isFinite(h)) patch.azimuthDeg = Math.round(h);
+        // beta is the front-to-back tilt in degrees. Horizontal = 0; phone face-up = 90.
+        // When held like a rifle (screen up, aimed forward) beta ≈ incline angle.
+        if (typeof event.beta === 'number' && Number.isFinite(event.beta)) {
+          patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(event.beta)));
+        }
+        resolve();
+      };
+      window.addEventListener('deviceorientation', handler, true);
+      // Fallback if no event fires within 1 s.
+      setTimeout(() => { window.removeEventListener('deviceorientation', handler, true); resolve(); }, 1000);
+    });
+
+    // GPS + weather (same logic as useLocationWeather.refresh).
+    const locationPromise = new Promise<void>((resolve) => {
+      if (!navigator.geolocation) { resolve(); return; }
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const { latitude, longitude, altitude } = position.coords;
+          patch.latitudeDeg = Math.round(latitude * 10) / 10;
+          if (altitude !== null) patch.altitudeFt = Math.round(altitude * 3.28084);
+          if (navigator.onLine) {
+            try {
+              const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(4)}&longitude=${longitude.toFixed(4)}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&timezone=auto`;
+              const res = await fetch(url);
+              if (res.ok) {
+                const c = ((await res.json()) as Record<string, unknown>)['current'] as Record<string, number | null> ?? {};
+                if (c.temperature_2m != null) patch.temperatureF = Math.round(c.temperature_2m * 10) / 10;
+                if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
+                if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
+                if (c.wind_speed_10m != null) patch.windSpeedMph = Math.round(c.wind_speed_10m * 10) / 10;
+                if (c.wind_direction_10m != null) {
+                  patch.windFromDeg = c.wind_direction_10m;
+                  // azimuthDeg may have just been set above; use it if available.
+                  const az = patch.azimuthDeg ?? 0;
+                  patch.windClock = clockFromBearing(c.wind_direction_10m, az);
+                }
+              }
+            } catch { /* GPS-only if weather fails */ }
+          }
+          resolve();
+        },
+        () => resolve(),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+      );
+    });
+
+    Promise.all([orientationPromise, locationPromise]).then(() => {
+      applyRef.current(patch);
+      setPhase('done');
+      setNote('Aligned');
+      setTimeout(() => setPhase('idle'), 2000);
+    });
+  }, []);
+
+  const cancel = useCallback(() => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    setPhase('idle');
+  }, []);
+
+  return { start, cancel, phase, countdown, note };
+}
+type AlignApi = ReturnType<typeof useAlign>;
+
 function ShearAlert({ link }: { link: SensorLinkApi }) {
   if (!link.shear.shear) return null;
   return <section className="warning-panel" role="alert"><b>Wind shear</b><span>{fmt(link.shear.dropMph, 0)} mph collapse off a {fmt(link.shear.baselineMph, 0)} mph baseline with a {fmt(link.shear.pivotDeg, 0)}&deg; pivot in {fmt(link.shear.spanSec, 1)} s. Front boundary or microburst; hold your shot.</span></section>;
@@ -529,7 +642,7 @@ function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExpor
   </section>;
 }
 
-function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; onProfilesOpen: () => void }) {
+function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, align, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; align: AlignApi; onProfilesOpen: () => void }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const cycleOptic = () => { const idx = OPTIC_PRESETS.findIndex((p) => p.id === opticId); const next = OPTIC_PRESETS[(idx + 1) % OPTIC_PRESETS.length]; setOpticId(next.id); setMagnification(Math.round((next.minMag + next.maxMag) / 2)); };
   const profilePressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -653,9 +766,27 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
   </>;
 
   return <>
+    {(align.phase === 'countdown' || align.phase === 'acquiring') && (
+      <div className="align-overlay" role="status" aria-live="polite">
+        {align.phase === 'countdown'
+          ? <><span className="align-count">{align.countdown}</span><span className="align-label">Point at target</span><button className="align-cancel" onClick={align.cancel}>Cancel</button></>
+          : <><span className="align-count align-count-acquiring">…</span><span className="align-label">Acquiring…</span></>}
+      </div>
+    )}
     <section className="workspace-heading">
       <div><p className="eyebrow">LIVE SOLUTION</p><h1>Long-range solution</h1><p className="subtle">{inputs.profileName} · {inputs.bulletWeightGr} gr · G7 {inputs.ballisticCoefficient} · {fmt(inputs.muzzleVelocityFps)} fps</p></div>
-      <div className="heading-actions"><button className="secondary" onClick={onSave}>Save session</button><button className="primary" onClick={() => solutionRef.current?.scrollIntoView({ behavior: 'smooth' })}>View solution</button></div>
+      <div className="heading-actions">
+        <button
+          className={`align-button${align.phase === 'done' ? ' align-done' : ''}`}
+          onClick={align.start}
+          disabled={align.phase === 'countdown' || align.phase === 'acquiring'}
+          title="Point phone at target, tap to auto-fill azimuth, incline, GPS and weather"
+        >
+          {align.phase === 'done' ? '✓ Aligned' : align.phase === 'countdown' ? `${align.countdown}…` : align.phase === 'acquiring' ? 'Acquiring…' : 'ALIGN'}
+        </button>
+        <button className="secondary" onClick={onSave}>Save session</button>
+        <button className="primary" onClick={() => solutionRef.current?.scrollIntoView({ behavior: 'smooth' })}>View solution</button>
+      </div>
     </section>
     <div className="workspace">
       <aside className="input-column">
@@ -872,6 +1003,14 @@ export default function Home() {
     });
   }, [inputs.azimuthDeg]);
   const compass = useCompass((heading) => setInputs((current) => ({ ...current, azimuthDeg: heading })));
+  const align = useAlign((patch) => setInputs((current) => {
+    const next = { ...current, ...patch };
+    // If azimuth was just captured, re-derive windClock with the new azimuth.
+    if (patch.windFromDeg != null && patch.azimuthDeg != null) {
+      next.windClock = clockFromBearing(patch.windFromDeg, patch.azimuthDeg);
+    }
+    return next;
+  }));
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
@@ -887,7 +1026,7 @@ export default function Home() {
   const themeLabel = theme === 'night' ? 'NIGHT' : theme === 'day' ? 'DAY' : 'SCOPE';
   return <main className="app-shell">
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
-    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} onProfilesOpen={() => setView('profiles')}/>}
+    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} align={align} onProfilesOpen={() => setView('profiles')}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine · build {process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev'}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
