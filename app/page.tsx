@@ -917,9 +917,15 @@ export default function Home() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
     const hadController = Boolean(navigator.serviceWorker.controller);
-    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
     const announce = () => { if (hadController) setUpdateReady(true); };
-    const recheck = () => { navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => undefined); };
+    const recheck = () => { navigator.serviceWorker.getRegistration().then((reg) => reg?.update()).catch(() => undefined); };
+    navigator.serviceWorker.register('/sw.js').then((reg) => {
+      // Check immediately after registration so the first load on a stale PWA detects updates.
+      reg.update().catch(() => undefined);
+      // Then poll every 2 minutes — iOS PWA doesn't reliably fire focus/visibilitychange.
+      const interval = setInterval(() => reg.update().catch(() => undefined), 2 * 60 * 1000);
+      return () => clearInterval(interval);
+    }).catch(() => undefined);
     navigator.serviceWorker.addEventListener('controllerchange', announce);
     window.addEventListener('focus', recheck);
     document.addEventListener('visibilitychange', recheck);
