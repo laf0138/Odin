@@ -653,7 +653,14 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
   const [magnification, setMagnification] = useState(12);
   const [targetSizeIn, setTargetSizeIn] = useState(18);
   const [dispersionMoa, setDispersionMoa] = useState(1);
-  const solutionRef = useRef<HTMLElement>(null);
+  const [fullView, setFullView] = useState(false);
+  useEffect(() => {
+    if (!fullView) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setFullView(false); };
+    const prev = document.body.style.overflow; document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => { document.body.style.overflow = prev; window.removeEventListener('keydown', onKey); };
+  }, [fullView]);
   // An optic restored from storage may not support the magnification left over from the previous
   // one, so the displayed value is always derived rather than trusted straight out of state.
   const activeMag = clampNum(magnification, optic.minMag, optic.maxMag);
@@ -773,6 +780,37 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           : <><span className="align-count align-count-acquiring">…</span><span className="align-label">Acquiring…</span></>}
       </div>
     )}
+    {fullView && (
+      <div className="solution-full" role="dialog" aria-label="Firing solution">
+        <header className="sf-top">
+          <div><b>{inputs.profileName}</b><span>{inputs.bulletWeightGr} gr · G7 {inputs.ballisticCoefficient} · {fmt(solution.muzzleVelocityFps)} fps</span></div>
+          <button className="sf-close" onClick={() => setFullView(false)}>✕ Close</button>
+        </header>
+        <div className="sf-scope">
+          <div className="scope-stage"><ReticleCanvas solution={reticleSolution} mode={reticleMode} targetStyle={targetStyle} magnification={activeMag} targetSizeIn={targetSizeIn} dispersionMoa={dispersionMoa} optic={optic} onDoubleTap={cycleOptic}/><div className="scope-hud"><span>{activeMag}× · {optic.focalPlane}</span><span>{inputs.rangeYd} YD</span></div></div>
+        </div>
+        <div className="sf-hero">
+          <div><small>{reticleMode === 'dial' ? 'DIAL ELEVATION' : 'HOLD ELEVATION'}</small><b>{fmt(opticElevation, 1)} {optic.unit} {remainingElevationMil >= 0 ? '↑' : '↓'}</b><em>{Math.round(opticElevation / optic.clickValue)} clicks</em></div>
+          <div><small>{reticleMode === 'dial' ? 'DIAL WINDAGE' : 'HOLD WINDAGE'}</small><b>{fmt(opticWindage, 1)} {optic.unit} {solution.target.windageMil >= 0 ? '→' : '←'}</b><em>{Math.round(opticWindage / optic.clickValue)} clicks</em></div>
+        </div>
+        <div className="sf-grid">
+          <div><small>RANGE</small><b>{inputs.rangeYd} yd</b></div>
+          <div><small>WIND</small><b>{inputs.windSpeedMph === 0 ? 'Calm' : `${fmt(inputs.windSpeedMph, 1)} mph @ ${inputs.windClock}h`}</b></div>
+          <div><small>INCLINE</small><b>{fmt(inputs.inclineDeg, 0)}°</b></div>
+          <div><small>AZIMUTH</small><b>{fmt(inputs.azimuthDeg, 0)}°</b></div>
+          <div><small>IMPACT</small><b>{fmt(solution.target.velocityFps)} fps</b></div>
+          <div><small>TIME</small><b>{fmt(solution.target.timeSec, 2)} s</b></div>
+          <div><small>TEMP</small><b>{fmt(inputs.temperatureF, 0)}°F</b></div>
+          <div><small>PRESSURE</small><b>{fmt(solution.stationPressureInHg, 2)} inHg</b></div>
+          <div><small>HUMIDITY</small><b>{fmt(inputs.humidityPct, 0)}%</b></div>
+          <div><small>CONFIDENCE</small><b>{solution.confidence}%</b></div>
+        </div>
+        <div className="sf-actions">
+          <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
+          <button className="align-button" onClick={align.start} disabled={align.phase === 'countdown' || align.phase === 'acquiring'}>{align.phase === 'done' ? '✓ Aligned' : 'ALIGN'}</button>
+        </div>
+      </div>
+    )}
     <section className="workspace-heading">
       <div><p className="eyebrow">LIVE SOLUTION</p><h1>Long-range solution</h1><p className="subtle">{inputs.profileName} · {inputs.bulletWeightGr} gr · G7 {inputs.ballisticCoefficient} · {fmt(inputs.muzzleVelocityFps)} fps</p></div>
       <div className="heading-actions">
@@ -785,7 +823,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           {align.phase === 'done' ? '✓ Aligned' : align.phase === 'countdown' ? `${align.countdown}…` : align.phase === 'acquiring' ? 'Acquiring…' : 'ALIGN'}
         </button>
         <button className="secondary" onClick={onSave}>Save session</button>
-        <button className="primary" onClick={() => solutionRef.current?.scrollIntoView({ behavior: 'smooth' })}>View solution</button>
+        <button className="primary" onClick={() => setFullView(true)}>View solution</button>
       </div>
     </section>
     <div className="workspace">
@@ -800,7 +838,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           {compass.status === 'unavailable' && <p className="density-note">Compass not available on this device — set azimuth manually.</p>}
           <p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
       </aside>
-      <section className="solution-column" ref={solutionRef}>
+      <section className="solution-column">
         <section className="panel reticle-panel">
           <div className="reticle-copy">
             <p className="eyebrow">SIMULATED RETICLE · {reticleMode.toUpperCase()} MODE</p>
