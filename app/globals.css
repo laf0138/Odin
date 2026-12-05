@@ -173,3 +173,4 @@
 .sf-actions .segmented{margin-top:0}
 [data-theme="night"] .solution-full{background:#000}
 [data-theme="day"] .solution-full{background:#F4F6F4}
+.align-note{font-size:12px;font-weight:700;color:var(--accent);align-self:center}

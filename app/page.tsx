@@ -464,6 +464,35 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
   const applyRef = useRef(onApply);
   useEffect(() => { applyRef.current = onApply; });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const samplesRef = useRef<{ heading: number[]; beta: number[] }>({ heading: [], beta: [] });
+  const listenerRef = useRef<((event: DeviceOrientationEvent) => void) | null>(null);
+
+  const stopSampling = useCallback(() => {
+    if (!listenerRef.current) return;
+    window.removeEventListener('deviceorientation', listenerRef.current, true);
+    window.removeEventListener('deviceorientationabsolute', listenerRef.current as EventListener, true);
+    listenerRef.current = null;
+  }, []);
+
+  // Sample the whole countdown so a single event without a compass heading can't leave azimuth at 0.
+  const startSampling = useCallback(() => {
+    stopSampling();
+    samplesRef.current = { heading: [], beta: [] };
+    const handler = (event: DeviceOrientationEvent) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const anyEvent = event as any;
+      let h: number | null = null;
+      if (typeof anyEvent.webkitCompassHeading === 'number' && Number.isFinite(anyEvent.webkitCompassHeading)) h = anyEvent.webkitCompassHeading;
+      else if (event.absolute && typeof event.alpha === 'number' && Number.isFinite(event.alpha)) h = (360 - event.alpha) % 360;
+      if (h !== null) samplesRef.current.heading.push(h);
+      if (typeof event.beta === 'number' && Number.isFinite(event.beta)) samplesRef.current.beta.push(event.beta);
+    };
+    listenerRef.current = handler;
+    window.addEventListener('deviceorientation', handler, true);
+    window.addEventListener('deviceorientationabsolute', handler as EventListener, true);
+  }, [stopSampling]);
+
+  useEffect(() => stopSampling, [stopSampling]);
 
   const start = useCallback(async () => {
     if (phase === 'countdown' || phase === 'acquiring') return;
@@ -478,7 +507,8 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
         } catch { setPhase('error'); setNote('Motion permission denied.'); return; }
       }
     }
-    setPhase('countdown'); setCountdown(3);
+    startSampling();
+    setPhase('countdown'); setCountdown(3); setNote('');
     let tick = 3;
     const interval = setInterval(() => {
       tick -= 1;
@@ -490,29 +520,24 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
       }
     }, 1000);
     timerRef.current = interval as unknown as ReturnType<typeof setTimeout>;
-  }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [phase, startSampling]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const capture = useCallback(() => {
     const patch: Partial<BallisticInputs> = {};
 
-    // Read compass + incline from one orientation event.
-    const orientationPromise = new Promise<void>((resolve) => {
-      const handler = (event: DeviceOrientationEvent) => {
-        window.removeEventListener('deviceorientation', handler, true);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const h = (event as any).webkitCompassHeading;
-        if (typeof h === 'number' && Number.isFinite(h)) patch.azimuthDeg = Math.round(h);
-        // beta is the front-to-back tilt in degrees. Horizontal = 0; phone face-up = 90.
-        // When held like a rifle (screen up, aimed forward) beta ≈ incline angle.
-        if (typeof event.beta === 'number' && Number.isFinite(event.beta)) {
-          patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(event.beta)));
-        }
-        resolve();
-      };
-      window.addEventListener('deviceorientation', handler, true);
-      // Fallback if no event fires within 1 s.
-      setTimeout(() => { window.removeEventListener('deviceorientation', handler, true); resolve(); }, 1000);
-    });
+    // Average the last readings of the countdown (circular mean for the compass heading).
+    stopSampling();
+    const { heading, beta } = samplesRef.current;
+    const recentHeading = heading.slice(-15);
+    if (recentHeading.length) {
+      const x = recentHeading.reduce((sum, d) => sum + Math.cos(d * Math.PI / 180), 0);
+      const y = recentHeading.reduce((sum, d) => sum + Math.sin(d * Math.PI / 180), 0);
+      patch.azimuthDeg = Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) % 360;
+    }
+    const recentBeta = beta.slice(-15);
+    // beta is front-to-back tilt: 0 when flat, 90 when upright. Held like a rifle sight it tracks the incline.
+    if (recentBeta.length) patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(recentBeta.reduce((sum, v) => sum + v, 0) / recentBeta.length)));
+    const orientationPromise = Promise.resolve();
 
     // GPS + weather (same logic as useLocationWeather.refresh).
     const locationPromise = new Promise<void>((resolve) => {
@@ -535,8 +560,7 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
                 if (c.wind_direction_10m != null) {
                   patch.windFromDeg = c.wind_direction_10m;
                   // azimuthDeg may have just been set above; use it if available.
-                  const az = patch.azimuthDeg ?? 0;
-                  patch.windClock = clockFromBearing(c.wind_direction_10m, az);
+                  if (patch.azimuthDeg !== undefined) patch.windClock = clockFromBearing(c.wind_direction_10m, patch.azimuthDeg);
                 }
               }
             } catch { /* GPS-only if weather fails */ }
@@ -551,15 +575,16 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
     Promise.all([orientationPromise, locationPromise]).then(() => {
       applyRef.current(patch);
       setPhase('done');
-      setNote('Aligned');
-      setTimeout(() => setPhase('idle'), 2000);
+      setNote(patch.azimuthDeg !== undefined ? `Azimuth ${patch.azimuthDeg}°` : 'No compass heading — azimuth unchanged');
+      setTimeout(() => setPhase('idle'), 4000);
     });
-  }, []);
+  }, [stopSampling]);
 
   const cancel = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current);
+    stopSampling();
     setPhase('idle');
-  }, []);
+  }, [stopSampling]);
 
   return { start, cancel, phase, countdown, note };
 }
@@ -807,7 +832,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
         </div>
         <div className="sf-actions">
           <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
-          <button className="align-button" onClick={align.start} disabled={align.phase === 'countdown' || align.phase === 'acquiring'}>{align.phase === 'done' ? '✓ Aligned' : 'ALIGN'}</button>
+          {align.phase === 'done' && align.note && <span className="align-note">{align.note}</span>}<button className="align-button" onClick={align.start} disabled={align.phase === 'countdown' || align.phase === 'acquiring'}>{align.phase === 'done' ? '✓ Aligned' : 'ALIGN'}</button>
         </div>
       </div>
     )}
@@ -822,6 +847,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
         >
           {align.phase === 'done' ? '✓ Aligned' : align.phase === 'countdown' ? `${align.countdown}…` : align.phase === 'acquiring' ? 'Acquiring…' : 'ALIGN'}
         </button>
+        {align.phase === 'done' && align.note && <span className="align-note">{align.note}</span>}
         <button className="secondary" onClick={onSave}>Save session</button>
         <button className="primary" onClick={() => setFullView(true)}>View solution</button>
       </div>
