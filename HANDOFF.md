@@ -36,15 +36,14 @@ Ballistics PWA. Next.js 16 static export. Runs on iPhone, iPad and iMac, offline
 - macOS BSD `sed -i` fails without a backup suffix. Use python for edits.
 
 ## Status at handoff
-- Latest commit: `b5a3d8a`, "Fix ALIGN azimuth reading 0: sample compass through countdown and average". Pushed.
-- **Deploy status of b5a3d8a not verified.** Check the Actions tab.
-- **Phone test of the azimuth fix not done.** User saw ALIGN report azimuth 0° when a compass read 70°. Cause: ALIGN used only the first orientation event, which can lack a compass heading. The fix is in b5a3d8a.
-- To verify: open ODIN online, close and reopen it, run ALIGN pointed at a known heading. A note shows for 4 s: `Azimuth N°` or `No compass heading — azimuth unchanged`. If it says no heading, the next thing to investigate is the permission flow and `webkitCompassHeading` availability.
+- Latest commit: `19dae7d` (single-file build script + this file). Pushed; Pages deploy succeeded.
+- `b5a3d8a` (ALIGN azimuth fix: samples compass through the countdown) deployed successfully.
+- **Not yet verified on a phone:** user reported ALIGN showing azimuth 0° when a compass read 70°. To verify, open ODIN online, close and reopen it, run ALIGN at a known heading. A note shows for 4 s: `Azimuth N°` or `No compass heading — azimuth unchanged`. If it says no heading, investigate the permission flow and `webkitCompassHeading` availability.
+- Single-file build is done: `npm run build && node scripts/make-single-html.mjs` writes `out/ODIN.html` (self-contained, ~1.8 MB). Tested when served over http from an empty folder; not tested from `file://` or on iPhone. It has no service worker or manifest, so no offline install. GPS/compass may be blocked from a local file. Do not build it with `BASE_PATH` set.
 
 ## Known issues / loose ends
-- 2 pre-existing ESLint errors in `app/page.tsx`: `capture` used before declaration in `useAlign`, and setState inside an effect. Not fixed. The build still passes.
-- `scripts/make-single-html.mjs` is untracked and was left over from an interrupted attempt at a single-file HTML build. Finish it or delete it.
-- The user asked earlier for a plain standalone HTML file for iMac/iPhone. The Pages site covers that, but no offline single-file export exists yet.
+- 2 pre-existing ESLint errors in `app/page.tsx`: `capture` used before declaration in `useAlign`, and setState inside an effect. The build still passes.
+- Console shows harmless 404s for chunk files when running `ODIN.html`.
 
 ## User preferences
 - Keep replies brief: no preamble or postamble, dense bullets.
