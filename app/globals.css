@@ -158,7 +158,7 @@
 .sf-close{padding:9px 14px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--ink);font-size:13px;font-weight:700;cursor:pointer}
 .sf-scope{flex:1 1 0;min-height:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);place-items:center}
 .sf-scope .scope-stage{width:100%;height:100%;min-height:0;min-width:0}
-.sf-scope .reticle-canvas{width:min(100%,calc(100dvh - 440px));max-width:none;height:auto;aspect-ratio:1}
+.sf-scope{container-type:size}.sf-scope .reticle-canvas{width:min(100cqw,100cqh);max-width:none;height:auto;aspect-ratio:1}.sf-scope .scope-stage{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}.sf-scope .scope-hud{position:static;order:2;inset:auto;width:min(100cqw,100cqh);padding:0 6px}.sf-scope .scope-hud span{font-size:11px;color:var(--muted);text-shadow:none}
 .solution-full{box-sizing:border-box;width:100%}
 .sf-hero{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .sf-hero>div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;text-align:center}
@@ -202,5 +202,16 @@
 .dim-control{display:none;align-items:center;gap:6px;color:#E03232;font-size:11px;font-weight:700}
 .dim-control input{width:64px}
 [data-theme="night"] .dim-control{display:inline-flex}
-[data-theme="night"] .top-actions{min-width:0;flex-wrap:nowrap;gap:6px}[data-theme="night"] .topbar{gap:24px}
+@media(min-width:851px){[data-theme="night"] .top-actions{min-width:0;flex-wrap:nowrap;gap:6px}[data-theme="night"] .topbar{gap:24px}}
+.topbar>.dim-control{margin-left:auto}.topbar>.dim-control+.theme-toggle{margin-left:8px}
+@media(max-width:600px){.dim-control input{width:44px}.topbar>.dim-control{gap:3px}}
 [data-theme="night"] .current-dial-note{background:#080000;border-color:#8A1818}
+[data-theme="night"] .sf-scope .scope-hud span{color:#E03232;text-shadow:none;font-size:12px}
+[data-theme="night"] .sf-grid small,[data-theme="night"] .sf-hero small{font-size:11px}
+[data-theme="night"] .sf-hero em{font-size:14px}
+[data-theme="night"] .sf-grid b{font-size:15px}
+[data-theme="night"] .number-field{font-size:10px}
+[data-theme="night"] .panel-label{font-size:11px}
+@media(max-width:1150px){[data-theme="night"] .topbar{gap:14px}[data-theme="night"] .topbar nav button{padding:0 9px}[data-theme="night"] .brand small{display:none}[data-theme="night"] .unit-chip{display:none}}
+/* Phone: two-row top bar (brand + controls, then navigation) so nothing is pushed off-screen. */
+@media(max-width:600px){.topbar{height:auto;flex-wrap:wrap;padding:6px 14px 0;gap:4px 10px}.topbar .brand{order:1}.topbar>.dim-control{order:2;margin-left:auto}.topbar>.theme-toggle{order:3;margin-left:8px}.topbar .brand small{display:none}.topbar nav{order:4;width:100%;margin:0;height:40px;justify-content:space-between}.topbar nav button{padding:0 4px;font-size:11px}.topbar>.theme-toggle:first-of-type{margin-left:auto}[data-theme="night"] .topbar{gap:4px 10px}.dim-control input{width:72px}}

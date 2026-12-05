@@ -68,11 +68,11 @@ const COMP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160">
 
 /** Night-mode brightness (0.15 to 1). Web pages cannot set the phone's backlight, so a black layer does it. */
 const dimListeners = new Set<() => void>();
-let dimLevel = 0.6;
+let dimLevel = 0.8;
 function readDim() { try { const v = Number(localStorage.getItem('odin:dim')); if (Number.isFinite(v) && v >= 0.15 && v <= 1) dimLevel = v; } catch {} }
 function writeDim(v: number) { dimLevel = v; try { localStorage.setItem('odin:dim', String(v)); } catch {} dimListeners.forEach((f) => f()); }
 function useDim() {
-  const level = useSyncExternalStore((cb) => { dimListeners.add(cb); return () => { dimListeners.delete(cb); }; }, () => dimLevel, () => 0.6);
+  const level = useSyncExternalStore((cb) => { dimListeners.add(cb); return () => { dimListeners.delete(cb); }; }, () => dimLevel, () => 0.8);
   useEffect(() => { readDim(); dimListeners.forEach((f) => f()); }, []);
   return level;
 }
@@ -325,7 +325,7 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
     ctx.fillStyle = night ? '#fff' : 'rgba(255,64,50,.98)'; ctx.shadowColor = night ? '#fff' : '#ff493b'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(tx, ty, 2.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,100,82,.6)'; ctx.beginPath(); ctx.arc(tx, ty, 5.5, 0, Math.PI * 2); ctx.stroke();
     if (cueLimited) { ctx.fillStyle = '#ffbd78'; ctx.font = '700 9px Arial'; ctx.textAlign = 'center'; ctx.fillText('HOLD OUTSIDE VIEW', tx, Math.max(18, ty - 20)); }
     ctx.restore();
-    const vignette = ctx.createRadialGradient(cx, cy, radius * .72, cx, cy, radius); vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.95)'); ctx.fillStyle = vignette; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = night ? 'rgba(255,255,255,.55)' : '#315047'; ctx.lineWidth = 2; ctx.stroke();
+    const vignette = ctx.createRadialGradient(cx, cy, radius * .72, cx, cy, radius); vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, night ? 'rgba(0,0,0,.6)' : 'rgba(0,0,0,.95)'); ctx.fillStyle = vignette; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = night ? 'rgba(255,255,255,.55)' : '#315047'; ctx.lineWidth = 2; ctx.stroke();
   });
   const lastTapRef = useRef(0);
   const handleTap = () => {
@@ -1159,7 +1159,7 @@ export default function Home() {
   const themeLabel = theme === 'night' ? 'NIGHT' : theme === 'day' ? 'DAY' : 'SCOPE';
   return <main className="app-shell">
     <NightLayer night={theme === 'night'}/>
-    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <DimControl/> <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
+    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><DimControl/><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
     {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} align={align} onProfilesOpen={() => setView('profiles')}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
