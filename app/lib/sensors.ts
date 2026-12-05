@@ -169,6 +169,7 @@ export function detectWindShear(samples: SensorReading[], options: ShearOptions 
 /** Keeps the rolling buffer bounded in both age and count. */
 export function trimSamples(samples: SensorReading[], keepSec = 120, keepCount = 400): SensorReading[] {
   if (!samples.length) return samples;
-  const newest = samples[samples.length - 1].atSec;
-  return samples.filter((s) => newest - s.atSec <= keepSec).slice(-keepCount);
+  // Payloads can arrive out of order, so "newest" is the largest timestamp, not the last element.
+  const newest = samples.reduce((max, s) => Math.max(max, s.atSec), -Infinity);
+  return samples.filter((s) => newest - s.atSec <= keepSec).sort((a, b) => a.atSec - b.atSec).slice(-keepCount);
 }

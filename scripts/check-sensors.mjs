@@ -78,6 +78,9 @@ ok(!detectWindShear([at(0, 22, 270), at(1, 20.5, 272), at(3.5, 3.5, 5)]).shear, 
 const many = Array.from({ length: 900 }, (_, i) => at(i, 10, 180));
 ok(trimSamples(many, 120, 400).length <= 400, 'buffer is bounded by count');
 ok(trimSamples(many, 30).every((s) => s.atSec >= 869), 'buffer is bounded by age');
+{ const shuffled = [{ ...many[0], atSec: 500 }, { ...many[0], atSec: 100 }, { ...many[0], atSec: 480 }];
+  const kept = trimSamples(shuffled, 120);
+  ok(kept.length === 2 && kept[0].atSec === 480, 'out-of-order payloads are windowed by timestamp and sorted'); }
 assert.equal(trimSamples([]).length, 0, 'empty buffer trims to empty'); checks++;
 
 console.log(`Sensor link checks passed (${checks} assertions).`);

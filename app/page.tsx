@@ -74,6 +74,7 @@ function loadSvg(key: string, svg: string, onLoad: () => void) {
     _svgQueue[key] = [onLoad];
     const img = new Image();
     img.onload = () => { _svgCache[key] = img; (_svgQueue[key] ?? []).forEach(f => f()); delete _svgQueue[key]; };
+    img.onerror = () => { (_svgQueue[key] ?? []).forEach(f => f()); delete _svgQueue[key]; };
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   } else { _svgQueue[key].push(onLoad); }
 }
@@ -171,6 +172,12 @@ function useCanvasPainter(draw: (ctx: CanvasRenderingContext2D, width: number, h
   }, [paint]);
 
   useEffect(() => { drawRef.current = draw; schedule(); });
+  // The reticle colour is read from the theme at draw time, so a theme switch must repaint.
+  useEffect(() => {
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, [schedule]);
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
@@ -205,9 +212,10 @@ function NumberInput({ label, value, unit, step = 1, min, max, onChange }: { lab
     const parsed = Number(raw);
     setDraft(null);
     if (raw.trim() === '' || !Number.isFinite(parsed)) return;
-    onChange(clampNum(parsed, min ?? -Infinity, max ?? Infinity));
+    const next = clampNum(parsed, min ?? -Infinity, max ?? Infinity);
+    if (next !== value) onChange(next);
   };
-  return <label className="number-field"><span>{label}</span><span className="number-control"><input aria-label={`${label} in ${unit}`} type="number" value={draft ?? String(value)} step={step} min={min} max={max} onChange={(event) => handle(event.target.value)} onBlur={(event) => commit(event.target.value)}/><small>{unit}</small></span></label>;
+  return <label className="number-field"><span>{label}</span><span className="number-control"><input aria-label={`${label} in ${unit}`} type="number" inputMode="decimal" value={draft ?? String(value)} step={step} min={min} max={max} onChange={(event) => handle(event.target.value)} onBlur={(event) => commit(event.target.value)}/><small>{unit}</small></span></label>;
 }
 
 function TrajectoryCanvas({ solution, targetRange }: { solution: BallisticSolution; targetRange: number }) {
@@ -310,7 +318,7 @@ type SensorLinkApi = ReturnType<typeof useSensorLink>;
  * exactly when it matters.
  */
 function useSensorLink(onApply: (reading: SensorReading) => void) {
-  const [endpoint, setEndpoint] = useState('/sensors.json');
+  const [endpoint, setEndpoint] = useState(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/sensors.json`);
   const [intervalSec, setIntervalSec] = useState(2);
   const [live, setLive] = useState(false);
   const [autoApply, setAutoApply] = useState(true);
@@ -432,11 +440,18 @@ function useCompass(onLock: (heading: number) => void) {
     if (status !== 'active') return;
     const handler = (event: DeviceOrientationEvent) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const h = (event as any).webkitCompassHeading;
-      if (typeof h === 'number' && Number.isFinite(h)) setHeading(Math.round(h));
+      const anyEvent = event as any;
+      let h: number | null = null;
+      if (typeof anyEvent.webkitCompassHeading === 'number' && Number.isFinite(anyEvent.webkitCompassHeading)) h = anyEvent.webkitCompassHeading;
+      else if (event.absolute && typeof event.alpha === 'number' && Number.isFinite(event.alpha)) h = (360 - event.alpha) % 360;
+      if (h !== null) setHeading(Math.round(h) % 360);
     };
     window.addEventListener('deviceorientation', handler, true);
-    return () => window.removeEventListener('deviceorientation', handler, true);
+    window.addEventListener('deviceorientationabsolute', handler as EventListener, true);
+    return () => {
+      window.removeEventListener('deviceorientation', handler, true);
+      window.removeEventListener('deviceorientationabsolute', handler as EventListener, true);
+    };
   }, [status]);
 
   const lock = useCallback(() => {
@@ -464,6 +479,7 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
   const applyRef = useRef(onApply);
   useEffect(() => { applyRef.current = onApply; });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const doneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const samplesRef = useRef<{ heading: number[]; beta: number[] }>({ heading: [], beta: [] });
   const listenerRef = useRef<((event: DeviceOrientationEvent) => void) | null>(null);
 
@@ -492,7 +508,11 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
     window.addEventListener('deviceorientationabsolute', handler as EventListener, true);
   }, [stopSampling]);
 
-  useEffect(() => stopSampling, [stopSampling]);
+  useEffect(() => () => {
+    stopSampling();
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
+  }, [stopSampling]);
 
   const start = useCallback(async () => {
     if (phase === 'countdown' || phase === 'acquiring') return;
@@ -524,6 +544,7 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
 
   const capture = useCallback(() => {
     const patch: Partial<BallisticInputs> = {};
+    let patchSource = '';
 
     // Average the last readings of the countdown (circular mean for the compass heading).
     stopSampling();
@@ -535,9 +556,15 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
       patch.azimuthDeg = Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) % 360;
     }
     const recentBeta = beta.slice(-15);
-    // beta is front-to-back tilt: 0 when flat, 90 when upright. Held like a rifle sight it tracks the incline.
-    if (recentBeta.length) patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(recentBeta.reduce((sum, v) => sum + v, 0) / recentBeta.length)));
-    const orientationPromise = Promise.resolve();
+    // beta is front-to-back tilt: 0 with the phone flat, 90 held upright. Pointed at the target
+    // upright, the incline is beta - 90; held flat with the top edge toward the target, it is beta.
+    // The 45 degree split picks the pose, so an upright phone no longer reads as a 60 degree climb.
+    if (recentBeta.length) {
+      const meanBeta = recentBeta.reduce((sum, v) => sum + v, 0) / recentBeta.length;
+      const incline = meanBeta > 45 ? meanBeta - 90 : meanBeta;
+      patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(incline)));
+    }
+    patchSource = recentHeading.length ? `${recentHeading.length} compass samples` : '';
 
     // GPS + weather (same logic as useLocationWeather.refresh).
     const locationPromise = new Promise<void>((resolve) => {
@@ -572,11 +599,12 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
       );
     });
 
-    Promise.all([orientationPromise, locationPromise]).then(() => {
+    locationPromise.then(() => {
       applyRef.current(patch);
       setPhase('done');
-      setNote(patch.azimuthDeg !== undefined ? `Azimuth ${patch.azimuthDeg}°` : 'No compass heading — azimuth unchanged');
-      setTimeout(() => setPhase('idle'), 4000);
+      setNote(patch.azimuthDeg !== undefined ? `Azimuth ${patch.azimuthDeg}° (${patchSource})${patch.inclineDeg !== undefined ? ` · incline ${patch.inclineDeg}°` : ''}` : 'No compass heading — azimuth unchanged');
+      if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
+      doneTimerRef.current = setTimeout(() => setPhase('idle'), 12000);
     });
   }, [stopSampling]);
 
@@ -832,7 +860,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
         </div>
         <div className="sf-actions">
           <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
-          {align.phase === 'done' && align.note && <span className="align-note">{align.note}</span>}<button className="align-button" onClick={align.start} disabled={align.phase === 'countdown' || align.phase === 'acquiring'}>{align.phase === 'done' ? '✓ Aligned' : 'ALIGN'}</button>
+          {align.phase === 'done' && align.note && <span className="align-note" aria-live="polite">{align.note}</span>}<button className="align-button" onClick={align.start} disabled={align.phase === 'countdown' || align.phase === 'acquiring'}>{align.phase === 'done' ? '✓ Aligned' : 'ALIGN'}</button>
         </div>
       </div>
     )}
@@ -847,7 +875,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
         >
           {align.phase === 'done' ? '✓ Aligned' : align.phase === 'countdown' ? `${align.countdown}…` : align.phase === 'acquiring' ? 'Acquiring…' : 'ALIGN'}
         </button>
-        {align.phase === 'done' && align.note && <span className="align-note">{align.note}</span>}
+        {align.phase === 'done' && align.note && <span className="align-note" aria-live="polite">{align.note}</span>}
         <button className="secondary" onClick={onSave}>Save session</button>
         <button className="primary" onClick={() => setFullView(true)}>View solution</button>
       </div>
@@ -1076,8 +1104,8 @@ export default function Home() {
   const align = useAlign((patch) => setInputs((current) => {
     const next = { ...current, ...patch };
     // If azimuth was just captured, re-derive windClock with the new azimuth.
-    if (patch.windFromDeg != null && patch.azimuthDeg != null) {
-      next.windClock = clockFromBearing(patch.windFromDeg, patch.azimuthDeg);
+    if (patch.windFromDeg != null) {
+      next.windClock = clockFromBearing(patch.windFromDeg, next.azimuthDeg);
     }
     return next;
   }));

@@ -217,13 +217,13 @@ function airDensityRatio(inputs: BallisticInputs, stationInHg: number) {
 }
 
 /** Miller twist-rule gyroscopic stability factor, used to scale Litz's spin-drift estimate. */
-function millerStability(inputs: BallisticInputs, stationInHg: number) {
+function millerStability(inputs: BallisticInputs, stationInHg: number, muzzleVelocityFps: number) {
   const d = inputs.bulletDiameterIn;
   const lengthCal = inputs.bulletLengthIn / d;
   const twistCal = Math.abs(inputs.twistRateIn) / d;
   if (!(twistCal > 0) || !(lengthCal > 0)) return 0;
   const base = 30 * inputs.bulletWeightGr / (twistCal * twistCal * d * d * d * lengthCal * (1 + lengthCal * lengthCal));
-  const velocityCorrection = Math.cbrt(inputs.muzzleVelocityFps / 2800);
+  const velocityCorrection = Math.cbrt(muzzleVelocityFps / 2800);
   const airCorrection = ((inputs.temperatureF + 460) / 519) * (29.92 / Math.max(1, stationInHg));
   return base * velocityCorrection * airCorrection;
 }
@@ -286,7 +286,6 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   const stationInHg = resolveStationPressure(inputs);
   const densityRatio = airDensityRatio(inputs, stationInHg);
   const soundFps = speedOfSoundFps(inputs.temperatureF);
-  const stabilityFactor = millerStability(inputs, stationInHg);
 
   /**
    * Propellant burn rate tracks the temperature of the powder, not of the air around the
@@ -298,6 +297,8 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   const velocityAt = (propellantTempF: number) =>
     clamp(inputs.muzzleVelocityFps + inputs.powderSensitivityFpsPerF * (propellantTempF - inputs.muzzleVelocityRefTempF), 300, 5000);
   const muzzleVelocityFps = velocityAt(powderTempF);
+  // Sg scales with the velocity the bullet actually leaves at, not the chronographed nominal.
+  const stabilityFactor = millerStability(inputs, stationInHg, muzzleVelocityFps);
 
   const targetRangeYd = inputs.rangeYd;
   const chartRangeYd = Math.max(targetRangeYd, 1000);
@@ -320,7 +321,8 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   const sightHeightFt = inputs.sightHeightIn / 12;
   // Improved rifleman's rule: only the drop term scales with the cosine of the incline.
   const gravity = G_FPS2 * Math.cos(inputs.inclineDeg * Math.PI / 180);
-  const zeroDrop = gravity * sampleAt(zeroSamples, inputs.zeroRangeYd).dropIntegral;
+  // The rifle was zeroed on level ground, so the bore angle must not move with today's incline.
+  const zeroDrop = G_FPS2 * sampleAt(zeroSamples, inputs.zeroRangeYd).dropIntegral;
   const zeroFt = inputs.zeroRangeYd * 3;
   // The bore line is straight in space, so the launch angle is a slope in x.
   const tanPhi = zeroFt > 0 ? (sightHeightFt + zeroDrop) / zeroFt : 0;
@@ -354,7 +356,9 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   const latRad = inputs.latitudeDeg * Math.PI / 180;
   const azRad = inputs.azimuthDeg * Math.PI / 180;
 
-  const pointAt = (rangeYd: number): TrajectoryPoint => {
+  const pointAt = (requestedRangeYd: number): TrajectoryPoint => {
+    // Clamp once so the sampled state and the geometry always describe the same range.
+    const rangeYd = clamp(requestedRangeYd, 0, samples.length - 1);
     const state = sampleAt(samples, rangeYd);
     const rangeFt = rangeYd * 3;
     const t = state.timeSec;
@@ -485,11 +489,11 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
 export function trueMuzzleVelocity(inputs: BallisticInputs, observedRangeYd: number, observedElevationMil: number): number | null {
   if (!Number.isFinite(observedRangeYd) || !Number.isFinite(observedElevationMil)) return null;
   const range = clamp(observedRangeYd, 100, MAX_RANGE_YD);
-  const elevationAt = (mv: number) => calculateBallistics({ ...inputs, muzzleVelocityFps: mv, rangeYd: range }).target.elevationMil;
+  const elevationAt = (mv: number) => calculateBallistics({ ...inputs, muzzleVelocitySdFps: 0, muzzleVelocityFps: mv, rangeYd: range }).target.elevationMil;
   let lo = 300, hi = 5000;
   // Elevation falls monotonically as velocity rises, so the observation has to be bracketed.
   if (elevationAt(lo) < observedElevationMil || elevationAt(hi) > observedElevationMil) return null;
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 16; i++) {
     const mid = (lo + hi) / 2;
     if (elevationAt(mid) > observedElevationMil) lo = mid; else hi = mid;
   }

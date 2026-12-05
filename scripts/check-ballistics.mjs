@@ -27,6 +27,11 @@ assert.equal(longRange.target.rangeYd, MAX_RANGE_YD, '1.1-mile target should be 
 assert.equal(longRange.table.at(-1)?.rangeYd, MAX_RANGE_YD, 'range card should include the exact selected limit'); checks++;
 ok(longRange.table.length >= 20, 'extended range card should contain 100-yard increments');
 assert.equal(overLimit.target.rangeYd, MAX_RANGE_YD, 'requests beyond the revision envelope should be clamped'); checks++;
+{ const far = calculateBallistics({ ...defaultInputs, rangeYd: 800 }).pointAt(MAX_RANGE_YD * 3);
+  ok(far.rangeYd <= MAX_RANGE_YD, 'pointAt reports the clamped range, not the requested one'); }
+{ const base = calculateBallistics({ ...defaultInputs, rangeYd: 600, inclineDeg: 0 });
+  const inc = calculateBallistics({ ...defaultInputs, rangeYd: 600, inclineDeg: 30 });
+  ok(Math.abs(base.pointAt(defaultInputs.zeroRangeYd).elevationMil - inc.pointAt(defaultInputs.zeroRangeYd).elevationMil) < 0.5, 'incline does not re-zero the rifle'); }
 
 /* ------------------------------------------------------------------ *
  * 2. Accuracy against published factory ballistics

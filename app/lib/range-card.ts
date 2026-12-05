@@ -5,7 +5,7 @@ export function elevationFromDial(solution: BallisticSolution, zeroRangeYd: numb
   // A turret sitting at the zero range has nothing dialed. pointAt(zero) is not zero under today's
   // conditions (aerodynamic jump from a crosswind, Coriolis, a different atmosphere than the zero
   // was shot in), so subtracting it left the hold off from the total solution by exactly that much.
-  const dialedElevationMil = currentDialRangeYd === zeroRangeYd ? 0 : solution.pointAt(currentDialRangeYd).elevationMil;
+  const dialedElevationMil = Math.abs(currentDialRangeYd - zeroRangeYd) < 0.5 ? 0 : solution.pointAt(currentDialRangeYd).elevationMil;
   const remainingElevationMil = solution.target.elevationMil - dialedElevationMil;
   return { dialedElevationMil, remainingElevationMil };
 }

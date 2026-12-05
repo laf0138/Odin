@@ -14,3 +14,4 @@ const patched = src.replace(/const CACHE = '[^']*'/, `const CACHE = 'odin-shell-
 if (patched === src) throw new Error('stamp-sw: CACHE constant not found in out/sw.js');
 writeFileSync(path, patched, 'utf8');
 console.log(`stamp-sw: out/sw.js -> odin-shell-${stamp}`);
+writeFileSync(join(root, 'out', '.nojekyll'), '');
