@@ -653,7 +653,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
   const [magnification, setMagnification] = useState(12);
   const [targetSizeIn, setTargetSizeIn] = useState(18);
   const [dispersionMoa, setDispersionMoa] = useState(1);
-  const solutionRef = useRef<HTMLDivElement>(null);
+  const solutionRef = useRef<HTMLElement>(null);
   // An optic restored from storage may not support the magnification left over from the previous
   // one, so the displayed value is always derived rather than trusted straight out of state.
   const activeMag = clampNum(magnification, optic.minMag, optic.maxMag);
@@ -800,7 +800,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           {compass.status === 'unavailable' && <p className="density-note">Compass not available on this device — set azimuth manually.</p>}
           <p className="density-note">Latitude sets the horizontal Coriolis term; azimuth sets the vertical one. Both are negligible inside 800 yd.</p></section>
       </aside>
-      <section className="solution-column">
+      <section className="solution-column" ref={solutionRef}>
         <section className="panel reticle-panel">
           <div className="reticle-copy">
             <p className="eyebrow">SIMULATED RETICLE · {reticleMode.toUpperCase()} MODE</p>
