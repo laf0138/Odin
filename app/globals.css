@@ -152,7 +152,7 @@
 [data-theme="day"] .align-button:hover{background:#2e3d2b}
 
 /* Full-screen solution view */
-.solution-full{position:fixed;inset:0;z-index:150;display:flex;flex-direction:column;gap:10px;height:100dvh;padding:calc(10px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));background:#030806;color:var(--ink);overflow:hidden}
+.solution-full{position:fixed;inset:0;z-index:150;display:flex;flex-direction:column;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));background:#030806;color:var(--ink);overflow:hidden}
 .sf-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .sf-top b{display:block;font-size:15px}.sf-top span{display:block;font-size:11px;color:var(--muted);margin-top:2px}
 .sf-close{padding:9px 14px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--ink);font-size:13px;font-weight:700;cursor:pointer}
