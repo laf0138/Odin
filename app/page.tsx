@@ -109,7 +109,7 @@ function OdinMark({ size = 34 }: { size?: number }) {
   // and precached by the service worker, so the optimiser would add a network hop offline for
   // nothing, and next/image cannot run on a statically served field box anyway.
   // eslint-disable-next-line @next/next/no-img-element
-  return <img className="odin-mark" src="/odin-mark.png" width={size} height={size} alt="" aria-hidden="true"/>;
+  return <img className="odin-mark" src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/odin-mark.png`} width={size} height={size} alt="" aria-hidden="true"/>;
 }
 
 const fmt = (value: number, digits = 0) => (Number.isFinite(value) ? value : 0).toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -919,7 +919,7 @@ export default function Home() {
     const hadController = Boolean(navigator.serviceWorker.controller);
     const announce = () => { if (hadController) setUpdateReady(true); };
     const recheck = () => { navigator.serviceWorker.getRegistration().then((reg) => reg?.update()).catch(() => undefined); };
-    navigator.serviceWorker.register('/sw.js').then((reg) => {
+    navigator.serviceWorker.register(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/sw.js`, { scope: `${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/` }).then((reg) => {
       // Check immediately after registration so the first load on a stale PWA detects updates.
       reg.update().catch(() => undefined);
       // Then poll every 2 minutes — iOS PWA doesn't reliably fire focus/visibilitychange.
@@ -939,7 +939,7 @@ export default function Home() {
   // rebuild. A failed fetch is not fatal: the picker simply shows whatever the user has added.
   useEffect(() => {
     let cancelled = false;
-    fetch('/bullets.json')
+    fetch(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/bullets.json`)
       .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
       .then((data) => { if (!cancelled) setCatalogue(parseBullets(data)); })
       .catch(() => undefined);

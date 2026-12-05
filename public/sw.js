@@ -1,8 +1,10 @@
-const CACHE = 'odin-shell-2026-11-03 00:00Z';
-const PRECACHE = ['/', '/manifest.webmanifest', '/odin-mark.png', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/og.png', '/bullets.json'];
+const CACHE = 'odin-shell-dev';
+// Derived from the registration scope so the worker works under a sub-path such as /Odin/.
+const BASE = new URL(self.registration.scope).pathname.replace(/\/$/, '');
+const PRECACHE = ['/', '/manifest.webmanifest', '/odin-mark.png', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/og.png', '/bullets.json'].map((p) => BASE + p);
 // The bullet catalogue is meant to be edited and replaced, so it must not be trapped behind the
 // cache-first rule that serves the immutable app shell. Network first, cache as the offline copy.
-const NETWORK_FIRST = ['/bullets.json'];
+const NETWORK_FIRST = [BASE + '/bullets.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting()));
@@ -16,8 +18,8 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin) return;
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).then((response) => {
-      const copy = response.clone(); caches.open(CACHE).then((cache) => cache.put('/', copy)); return response;
-    }).catch(() => caches.match('/')));
+      const copy = response.clone(); caches.open(CACHE).then((cache) => cache.put(BASE + '/', copy)); return response;
+    }).catch(() => caches.match(BASE + '/')));
     return;
   }
   if (NETWORK_FIRST.includes(new URL(event.request.url).pathname)) {
