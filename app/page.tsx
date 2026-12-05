@@ -257,7 +257,7 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
       const bg = ctx.createLinearGradient(0, 0, 0, h); bg.addColorStop(0, '#3e4e46'); bg.addColorStop(.5, '#72806e'); bg.addColorStop(1, '#1c2c20'); ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = '#1c2820'; ctx.fillRect(0, h * .7, w, h * .3);
     }
-    const visibleMilRadius = optic.reticle === 'red-dot' ? 35 : 10 * (optic.maxMag / clampNum(magnification, optic.minMag, optic.maxMag)); const milPx = radius / visibleMilRadius;
+    const visibleMilRadius = optic.reticle === 'red-dot' ? 35 : 10 * (optic.maxMag / (optic.focalPlane === 'SFP' ? optic.maxMag : clampNum(magnification, optic.minMag, optic.maxMag))); const milPx = radius / visibleMilRadius;
     const cueElevation = mode === 'hold' ? solution.target.elevationMil : 0; const cueWindage = mode === 'hold' ? solution.target.windageMil : 0;
     // Corrections are scope movements. A right-hand correction puts the reticle centre right of the
     // target, so the target sits LEFT of centre; canvas y grows downward, so an up correction puts it low.
@@ -319,6 +319,7 @@ type SensorLinkApi = ReturnType<typeof useSensorLink>;
  */
 function useSensorLink(onApply: (reading: SensorReading) => void) {
   const [endpoint, setEndpoint] = useState(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/sensors.json`);
+  const [endpointDraft, setEndpointDraft] = useState(endpoint);
   const [intervalSec, setIntervalSec] = useState(2);
   const [live, setLive] = useState(false);
   const [autoApply, setAutoApply] = useState(true);
@@ -354,7 +355,7 @@ function useSensorLink(onApply: (reading: SensorReading) => void) {
     return () => { stopped = true; clearInterval(handle); };
   }, [live, endpoint, intervalSec]);
 
-  return { endpoint, setEndpoint, intervalSec, setIntervalSec, live, setLive, autoApply, setAutoApply, samples, status, setStatus, accept,
+  return { endpoint, setEndpoint, endpointDraft, setEndpointDraft, intervalSec, setIntervalSec, live, setLive, autoApply, setAutoApply, samples, status, setStatus, accept,
     latest: samples[samples.length - 1], shear: detectWindShear(samples) };
 }
 
@@ -363,7 +364,7 @@ function useSensorLink(onApply: (reading: SensorReading) => void) {
  * no key). Fills altitude and latitude from GPS; temperature, pressure, humidity, wind from the
  * API. Altitude may be null on desktop browsers that use IP geolocation instead of a GPS chip.
  */
-function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<BallisticInputs>) => void) {
+function useLocationWeather(onApply: (patch: Partial<BallisticInputs>) => void) {
   const [status, setStatus] = useState<'idle' | 'locating' | 'fetching' | 'ready' | 'error'>('idle');
   const [source, setSource] = useState<'gps+weather' | 'gps-only' | null>(null);
   const [note, setNote] = useState('');
@@ -389,7 +390,7 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
             if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
             if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
             if (c.wind_speed_10m != null) patch.windSpeedMph = Math.round(c.wind_speed_10m * 10) / 10;
-            if (c.wind_direction_10m != null) { patch.windFromDeg = c.wind_direction_10m; patch.windClock = clockFromBearing(c.wind_direction_10m, azimuthDeg); }
+            if (c.wind_direction_10m != null) { patch.windFromDeg = c.wind_direction_10m; }
             setSource('gps+weather'); setNote(`GPS + weather · ${latitude.toFixed(3)}°N ${Math.abs(longitude).toFixed(3)}°${longitude >= 0 ? 'E' : 'W'}`);
           } catch {
             setSource('gps-only'); setNote(`GPS only · weather unavailable · ${latitude.toFixed(3)}°N`);
@@ -406,7 +407,7 @@ function useLocationWeather(azimuthDeg: number, onApply: (patch: Partial<Ballist
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
     );
-  }, [azimuthDeg]);
+  }, []);
 
   return { refresh, status, source, note };
 }
@@ -479,8 +480,7 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
   const applyRef = useRef(onApply);
   useEffect(() => { applyRef.current = onApply; });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const doneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const samplesRef = useRef<{ heading: number[]; beta: number[] }>({ heading: [], beta: [] });
+  const samplesRef = useRef<{ heading: number[]; beta: number[]; gamma: number[]; events: number }>({ heading: [], beta: [], gamma: [], events: 0 });
   const listenerRef = useRef<((event: DeviceOrientationEvent) => void) | null>(null);
 
   const stopSampling = useCallback(() => {
@@ -493,15 +493,18 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
   // Sample the whole countdown so a single event without a compass heading can't leave azimuth at 0.
   const startSampling = useCallback(() => {
     stopSampling();
-    samplesRef.current = { heading: [], beta: [] };
+    samplesRef.current = { heading: [], beta: [], gamma: [], events: 0 };
     const handler = (event: DeviceOrientationEvent) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const anyEvent = event as any;
       let h: number | null = null;
       if (typeof anyEvent.webkitCompassHeading === 'number' && Number.isFinite(anyEvent.webkitCompassHeading)) h = anyEvent.webkitCompassHeading;
       else if (event.absolute && typeof event.alpha === 'number' && Number.isFinite(event.alpha)) h = (360 - event.alpha) % 360;
+      samplesRef.current.events += 1;
       if (h !== null) samplesRef.current.heading.push(h);
-      if (typeof event.beta === 'number' && Number.isFinite(event.beta)) samplesRef.current.beta.push(event.beta);
+      if (typeof event.beta === 'number' && Number.isFinite(event.beta) && typeof event.gamma === 'number' && Number.isFinite(event.gamma)) {
+        samplesRef.current.beta.push(event.beta); samplesRef.current.gamma.push(event.gamma);
+      }
     };
     listenerRef.current = handler;
     window.addEventListener('deviceorientation', handler, true);
@@ -511,7 +514,79 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
   useEffect(() => () => {
     stopSampling();
     if (timerRef.current) clearInterval(timerRef.current);
-    if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
+  }, [stopSampling]);
+
+  const capture = useCallback(() => {
+    const patch: Partial<BallisticInputs> = {};
+    let patchSource = '';
+
+    // Average the last readings of the countdown (circular mean for the compass heading).
+    stopSampling();
+    const { heading, beta, gamma, events } = samplesRef.current;
+    const recentHeading = heading.slice(-15);
+    if (recentHeading.length) {
+      const x = recentHeading.reduce((sum, d) => sum + Math.cos(d * Math.PI / 180), 0);
+      const y = recentHeading.reduce((sum, d) => sum + Math.sin(d * Math.PI / 180), 0);
+      patch.azimuthDeg = Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) % 360;
+    }
+    // The phone is held upright with the camera toward the target. In ZXY Euler terms the
+    // camera axis (0,0,-1) has earth-frame vertical component -cos(beta)*cos(gamma), so the
+    // elevation of the line of sight is asin of that. Upright reads 0, tilted up reads positive.
+    const recentBeta = beta.slice(-15), recentGamma = gamma.slice(-15);
+    let inclineNote = '';
+    if (recentBeta.length) {
+      const rad = Math.PI / 180;
+      const mean = (xs: number[]) => xs.reduce((sum, v) => sum + v, 0) / xs.length;
+      const vertical = -Math.cos(mean(recentBeta) * rad) * Math.cos(mean(recentGamma) * rad);
+      // Within ~18 degrees of straight up or down the phone is flat, not aimed: don't guess.
+      if (Math.abs(vertical) > 0.95) inclineNote = 'Hold upright — incline unchanged';
+      else patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(Math.asin(vertical) / rad)));
+    }
+    patchSource = `${recentHeading.length} compass samples`;
+
+    // GPS + weather (same logic as useLocationWeather.refresh).
+    const locationPromise = new Promise<void>((resolve) => {
+      if (!navigator.geolocation) { resolve(); return; }
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const { latitude, longitude, altitude } = position.coords;
+          patch.latitudeDeg = Math.round(latitude * 10) / 10;
+          if (altitude !== null) patch.altitudeFt = Math.round(altitude * 3.28084);
+          if (navigator.onLine) {
+            try {
+              const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(4)}&longitude=${longitude.toFixed(4)}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&timezone=auto`;
+              const res = await fetch(url);
+              if (res.ok) {
+                const c = ((await res.json()) as Record<string, unknown>)['current'] as Record<string, number | null> ?? {};
+                if (c.temperature_2m != null) patch.temperatureF = Math.round(c.temperature_2m * 10) / 10;
+                if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
+                if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
+                if (c.wind_speed_10m != null) patch.windSpeedMph = Math.round(c.wind_speed_10m * 10) / 10;
+                if (c.wind_direction_10m != null) {
+                  patch.windFromDeg = c.wind_direction_10m;
+                }
+              }
+            } catch { /* GPS-only if weather fails */ }
+          }
+          resolve();
+        },
+        () => resolve(),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+      );
+    });
+
+    locationPromise.then(() => {
+      applyRef.current(patch);
+      setPhase('done');
+      const headingNote = patch.azimuthDeg !== undefined
+        ? `Azimuth ${patch.azimuthDeg}° (${patchSource})`
+        : events === 0
+          ? 'No orientation events — motion access blocked or unavailable; azimuth unchanged'
+          : `${events} orientation events but no compass heading — azimuth unchanged`;
+      const tail = patch.inclineDeg !== undefined ? `incline ${patch.inclineDeg}°` : inclineNote;
+      // The result stays up until the next ALIGN or a cancel; it is the diagnostic for a bad reading.
+      setNote([headingNote, tail].filter(Boolean).join(' · '));
+    });
   }, [stopSampling]);
 
   const start = useCallback(async () => {
@@ -542,72 +617,6 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
     timerRef.current = interval as unknown as ReturnType<typeof setTimeout>;
   }, [phase, startSampling]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const capture = useCallback(() => {
-    const patch: Partial<BallisticInputs> = {};
-    let patchSource = '';
-
-    // Average the last readings of the countdown (circular mean for the compass heading).
-    stopSampling();
-    const { heading, beta } = samplesRef.current;
-    const recentHeading = heading.slice(-15);
-    if (recentHeading.length) {
-      const x = recentHeading.reduce((sum, d) => sum + Math.cos(d * Math.PI / 180), 0);
-      const y = recentHeading.reduce((sum, d) => sum + Math.sin(d * Math.PI / 180), 0);
-      patch.azimuthDeg = Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) % 360;
-    }
-    const recentBeta = beta.slice(-15);
-    // beta is front-to-back tilt: 0 with the phone flat, 90 held upright. Pointed at the target
-    // upright, the incline is beta - 90; held flat with the top edge toward the target, it is beta.
-    // The 45 degree split picks the pose, so an upright phone no longer reads as a 60 degree climb.
-    if (recentBeta.length) {
-      const meanBeta = recentBeta.reduce((sum, v) => sum + v, 0) / recentBeta.length;
-      const incline = meanBeta > 45 ? meanBeta - 90 : meanBeta;
-      patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(incline)));
-    }
-    patchSource = recentHeading.length ? `${recentHeading.length} compass samples` : '';
-
-    // GPS + weather (same logic as useLocationWeather.refresh).
-    const locationPromise = new Promise<void>((resolve) => {
-      if (!navigator.geolocation) { resolve(); return; }
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const { latitude, longitude, altitude } = position.coords;
-          patch.latitudeDeg = Math.round(latitude * 10) / 10;
-          if (altitude !== null) patch.altitudeFt = Math.round(altitude * 3.28084);
-          if (navigator.onLine) {
-            try {
-              const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(4)}&longitude=${longitude.toFixed(4)}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&timezone=auto`;
-              const res = await fetch(url);
-              if (res.ok) {
-                const c = ((await res.json()) as Record<string, unknown>)['current'] as Record<string, number | null> ?? {};
-                if (c.temperature_2m != null) patch.temperatureF = Math.round(c.temperature_2m * 10) / 10;
-                if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
-                if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
-                if (c.wind_speed_10m != null) patch.windSpeedMph = Math.round(c.wind_speed_10m * 10) / 10;
-                if (c.wind_direction_10m != null) {
-                  patch.windFromDeg = c.wind_direction_10m;
-                  // azimuthDeg may have just been set above; use it if available.
-                  if (patch.azimuthDeg !== undefined) patch.windClock = clockFromBearing(c.wind_direction_10m, patch.azimuthDeg);
-                }
-              }
-            } catch { /* GPS-only if weather fails */ }
-          }
-          resolve();
-        },
-        () => resolve(),
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
-      );
-    });
-
-    locationPromise.then(() => {
-      applyRef.current(patch);
-      setPhase('done');
-      setNote(patch.azimuthDeg !== undefined ? `Azimuth ${patch.azimuthDeg}° (${patchSource})${patch.inclineDeg !== undefined ? ` · incline ${patch.inclineDeg}°` : ''}` : 'No compass heading — azimuth unchanged');
-      if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
-      doneTimerRef.current = setTimeout(() => setPhase('idle'), 12000);
-    });
-  }, [stopSampling]);
-
   const cancel = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current);
     stopSampling();
@@ -630,7 +639,7 @@ function SensorLink({ inputs, link }: { inputs: BallisticInputs; link: SensorLin
     <div className="panel-label">SENSOR LINK <span className={link.live ? 'verified' : 'fresh'}>{link.live ? `LIVE · ${link.samples.length}` : 'OFFLINE'}</span></div>
     <ShearAlert link={link}/>
     <div className="setting-pair">
-      <label className="number-field"><span>Endpoint</span><span className="number-control"><input aria-label="Sensor endpoint URL" value={link.endpoint} onChange={(event) => link.setEndpoint(event.target.value)}/></span></label>
+      <label className="number-field"><span>Endpoint</span><span className="number-control"><input aria-label="Sensor endpoint URL" value={link.endpointDraft} onChange={(event) => link.setEndpointDraft(event.target.value)} onBlur={() => link.setEndpoint(link.endpointDraft.trim())} onKeyDown={(event) => { if (event.key === 'Enter') link.setEndpoint(link.endpointDraft.trim()); }}/></span></label>
       <NumberInput label="Poll every" value={link.intervalSec} unit="sec" min={1} max={60} onChange={link.setIntervalSec}/>
     </div>
     <div className="setting-pair" style={{marginTop:10}}>
@@ -712,7 +721,17 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setFullView(false); };
     const prev = document.body.style.overflow; document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', onKey);
-    return () => { document.body.style.overflow = prev; window.removeEventListener('keydown', onKey); };
+    // Everything behind the dialog becomes inert so a screen reader or Tab key cannot wander into it,
+    // and focus goes back to whatever opened the dialog when it closes.
+    const opener = document.activeElement as HTMLElement | null;
+    const background = [...document.querySelectorAll('main.app-shell > *')].filter((el) => !el.matches('.solution-full, .align-overlay')) as HTMLElement[];
+    background.forEach((el) => { el.inert = true; });
+    document.querySelector<HTMLElement>('.sf-close')?.focus();
+    return () => {
+      document.body.style.overflow = prev; window.removeEventListener('keydown', onKey);
+      background.forEach((el) => { el.inert = false; });
+      opener?.focus();
+    };
   }, [fullView]);
   // An optic restored from storage may not support the magnification left over from the previous
   // one, so the displayed value is always derived rather than trusted straight out of state.
@@ -829,7 +848,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
     {(align.phase === 'countdown' || align.phase === 'acquiring') && (
       <div className="align-overlay" role="status" aria-live="polite">
         {align.phase === 'countdown'
-          ? <><span className="align-count">{align.countdown}</span><span className="align-label">Point at target</span><button className="align-cancel" onClick={align.cancel}>Cancel</button></>
+          ? <><span className="align-count">{align.countdown}</span><span className="align-label">Hold upright, camera toward target</span><button className="align-cancel" onClick={align.cancel}>Cancel</button></>
           : <><span className="align-count align-count-acquiring">…</span><span className="align-label">Acquiring…</span></>}
       </div>
     )}
@@ -902,7 +921,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
             <div className="reticle-readout"><span><small>{reticleMode === 'dial' ? 'ADDITIONAL ELEVATION' : 'REMAINING HOLD'}</small><b>{fmt(opticElevation, 1)} {optic.unit} {remainingElevationMil >= 0 ? '↑' : '↓'}</b>{reticleMode === 'dial' && <em>{Math.round(opticElevation / optic.clickValue)} clicks</em>}</span><span><small>{reticleMode === 'dial' ? 'DIAL WINDAGE' : 'WIND HOLD'}</small><b>{fmt(opticWindage, 1)} {optic.unit} {solution.target.windageMil >= 0 ? '→' : '←'}</b>{reticleMode === 'dial' && <em>{Math.round(opticWindage / optic.clickValue)} clicks</em>}</span></div><div className="current-dial-note">Turret reference: {currentDialRangeYd} yd · Total elevation solution: {fmt(solution.target.elevationMil * opticFactor, 1)} {optic.unit}{travelKnown ? ` · ${fmt(travelUsedMil, 1)} of ${fmt(inputs.opticTravelMil, 1)} MIL travel used` : ' · scope travel not recorded'}</div>
             <div className="scope-target-controls">
               <div className="scope-target-row"><span className="scope-target-label">TARGET</span><div className="mini-buttons"><button className={targetStyle === 'steel' ? 'selected' : ''} onClick={() => { setTargetStyle('steel'); setTargetSizeIn(18); }}>Steel</button><button className={targetStyle === 'paper' ? 'selected' : ''} onClick={() => { setTargetStyle('paper'); setTargetSizeIn(12); }}>Paper</button><button className={targetStyle === 'game' ? 'selected' : ''} onClick={() => { setTargetStyle('game'); setTargetSizeIn(36); }}>Field</button><button className={targetStyle === 'comp' ? 'selected' : ''} onClick={() => { setTargetStyle('comp'); setTargetSizeIn(20); }}>Comp</button></div></div>
-              <label className="scope-zoom-label">ZOOM <b>{activeMag}×</b><input type="range" min={optic.minMag} max={optic.maxMag} step="1" value={activeMag} disabled={optic.minMag === optic.maxMag} onChange={(event) => setMagnification(Number(event.target.value))}/></label>
+              <label className="scope-zoom-label">ZOOM <b>{optic.focalPlane === 'SFP' ? `${optic.maxMag}× ref` : `${activeMag}×`}</b><input type="range" min={optic.minMag} max={optic.maxMag} step="1" value={activeMag} disabled={optic.minMag === optic.maxMag || optic.focalPlane === 'SFP'} onChange={(event) => setMagnification(Number(event.target.value))}/></label>
             </div>
             <details className="reticle-settings"><summary>Advanced display</summary><div className="setting-pair"><NumberInput label="Target size" value={targetSizeIn} unit="in" min={4} max={60} onChange={setTargetSizeIn}/><NumberInput label="Group size" value={dispersionMoa} unit="MOA" min={0.1} max={5} step={0.1} onChange={setDispersionMoa}/></div></details>
           </div>
@@ -916,7 +935,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           </div>
           <div className="wind-bar-inputs">
             <NumberInput label="Wind speed" value={inputs.windSpeedMph} unit="mph" min={0} max={100} onChange={(v) => set('windSpeedMph', v)}/>
-            <NumberInput label="Wind from" value={inputs.windClock} unit="o'clock" min={0} max={12} step={0.5} onChange={(v) => set('windClock', v)}/>
+            <NumberInput label="Wind from" value={inputs.windClock} unit="o'clock" min={0} max={12} step={0.5} onChange={(v) => setInputs((current) => ({ ...current, windClock: Number.isFinite(v) ? v : 0, windFromDeg: undefined }))}/>
           </div>
         </section>
         {overTravel && <section className="warning-panel" role="status"><b>Scope travel</b><span>This solution needs {fmt(travelUsedMil, 1)} MIL but you recorded {fmt(inputs.opticTravelMil, 1)} MIL of usable elevation. Hold the difference, or fit a canted rail.</span></section>}
@@ -970,7 +989,10 @@ function Sessions({ sessions, onLoad, onClear }: { sessions: Session[]; onLoad: 
 export default function Home() {
   const [view, setView] = useState<View>('solver');
   const [theme, setTheme] = useState<'default' | 'night' | 'day'>('default');
-  const [inputs, setInputs] = useState<BallisticInputs>(defaultInputs);
+  const [stored, setInputs] = useState<BallisticInputs>(defaultInputs);
+  // windFromDeg is the source of truth whenever it is set: the clock position is derived from it
+  // and the current azimuth, so the two can never drift apart. Editing the clock by hand clears it.
+  const inputs = useMemo(() => stored.windFromDeg == null ? stored : { ...stored, windClock: clockFromBearing(stored.windFromDeg, stored.azimuthDeg) }, [stored]);
   const [opticId, setOpticId] = useState(OPTIC_PRESETS[0].id);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [userProfiles, setUserProfiles] = useState<Profile[]>([]);
@@ -1083,7 +1105,7 @@ export default function Home() {
     const next = { ...current };
     if (reading.windMph !== undefined) next.windSpeedMph = Math.round(reading.windMph * 10) / 10;
     // A compass bearing is only a clock position once you know which way the rifle points.
-    if (reading.windFromDeg !== undefined) { next.windFromDeg = reading.windFromDeg; next.windClock = clockFromBearing(reading.windFromDeg, current.azimuthDeg); }
+    if (reading.windFromDeg !== undefined) next.windFromDeg = reading.windFromDeg;
     if (reading.temperatureF !== undefined) next.temperatureF = Math.round(reading.temperatureF * 10) / 10;
     if (reading.pressureInHg !== undefined) next.pressureIsStation = true;
     if (reading.pressureInHg !== undefined) next.stationPressureInHg = Math.round(reading.pressureInHg * 100) / 100;
@@ -1092,23 +1114,9 @@ export default function Home() {
     return next;
   }), []);
   const link = useSensorLink(applySensorReading);
-  const locationWeather = useLocationWeather(inputs.azimuthDeg, (patch) => setInputs((current) => ({ ...current, ...patch })));
-  // When azimuth changes, re-derive windClock from the stored raw bearing so the crosswind direction stays correct.
-  useEffect(() => {
-    setInputs((current) => {
-      if (current.windFromDeg == null) return current;
-      return { ...current, windClock: clockFromBearing(current.windFromDeg, current.azimuthDeg) };
-    });
-  }, [inputs.azimuthDeg]);
+  const locationWeather = useLocationWeather((patch) => setInputs((current) => ({ ...current, ...patch })));
   const compass = useCompass((heading) => setInputs((current) => ({ ...current, azimuthDeg: heading })));
-  const align = useAlign((patch) => setInputs((current) => {
-    const next = { ...current, ...patch };
-    // If azimuth was just captured, re-derive windClock with the new azimuth.
-    if (patch.windFromDeg != null) {
-      next.windClock = clockFromBearing(patch.windFromDeg, next.azimuthDeg);
-    }
-    return next;
-  }));
+  const align = useAlign((patch) => setInputs((current) => ({ ...current, ...patch })));
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {

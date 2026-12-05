@@ -27,6 +27,10 @@ assert.equal(longRange.target.rangeYd, MAX_RANGE_YD, '1.1-mile target should be 
 assert.equal(longRange.table.at(-1)?.rangeYd, MAX_RANGE_YD, 'range card should include the exact selected limit'); checks++;
 ok(longRange.table.length >= 20, 'extended range card should contain 100-yard increments');
 assert.equal(overLimit.target.rangeYd, MAX_RANGE_YD, 'requests beyond the revision envelope should be clamped'); checks++;
+{ // One sample per yard: time at 1000 yd must sit between the muzzle-speed and end-speed bounds on 3000 ft of flight.
+  const sol = calculateBallistics({ ...defaultInputs, rangeYd: 1000 });
+  const p = sol.pointAt(1000);
+  ok(p.timeSec > 3000 / sol.muzzleVelocityFps && p.timeSec < 3000 / p.velocityFps, 'sampleAt index equals range in yards'); }
 { const far = calculateBallistics({ ...defaultInputs, rangeYd: 800 }).pointAt(MAX_RANGE_YD * 3);
   ok(far.rangeYd <= MAX_RANGE_YD, 'pointAt reports the clamped range, not the requested one'); }
 { const base = calculateBallistics({ ...defaultInputs, rangeYd: 600, inclineDeg: 0 });

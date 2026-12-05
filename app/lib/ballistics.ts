@@ -268,6 +268,8 @@ function integrateFlight(inputs: BallisticInputs, densityRatio: number, maxRange
   return samples;
 }
 
+// Invariant: integrateFlight stores exactly one sample per yard (every third 1-ft step), so the
+// array index is the range in yards. check-ballistics asserts this; change both together.
 function sampleAt(samples: FlightSample[], rangeYd: number): FlightSample {
   const last = samples.length - 1;
   const clamped = clamp(rangeYd, 0, last);
