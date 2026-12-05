@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { BallisticInputs, BallisticSolution, MAX_RANGE_YD, calculateBallistics, defaultInputs, trueMuzzleVelocity } from './lib/ballistics';
 import { elevationFromDial, rangeCardCsv } from './lib/range-card';
 import { Bullet, bulletDisplayName, bulletKey, bulletLabel, manufacturersOf, matchesCaliber, mergeBullets, parseBullets } from './lib/bullets';
@@ -65,6 +65,29 @@ const ELK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
 const PAPER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 200"><rect width="120" height="200" rx="3" fill="#d5c9a2" stroke="#3a3020" stroke-width="2"/><ellipse cx="60" cy="28" rx="17" ry="19" fill="#2a2218"/><path d="M 44 44 C 30 52 18 68 16 92 L 16 162 L 104 162 L 104 92 C 102 68 90 52 76 44 C 72 56 66 62 60 62 C 54 62 48 56 44 44 Z" fill="#2a2218"/><rect x="36" y="158" width="19" height="38" rx="4" fill="#2a2218"/><rect x="65" y="158" width="19" height="38" rx="4" fill="#2a2218"/><ellipse cx="60" cy="108" rx="34" ry="46" fill="none" stroke="#2a2218" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="26" ry="35" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="18" ry="24" fill="none" stroke="#2a2218" stroke-width="1.2"/><ellipse cx="60" cy="108" rx="11" ry="15" fill="none" stroke="#1a120a" stroke-width="1.5"/><ellipse cx="60" cy="108" rx="5" ry="7" fill="none" stroke="#1a120a" stroke-width="1.8"/><text x="96" y="78" font-size="9" fill="#2a2218" font-family="Arial">6</text><text x="88" y="90" font-size="9" fill="#2a2218" font-family="Arial">7</text><text x="80" y="100" font-size="9" fill="#2a2218" font-family="Arial">8</text><text x="72" y="110" font-size="9" fill="#1a120a" font-family="Arial" font-weight="bold">9</text><text x="65" y="112" font-size="8" fill="#1a120a" font-family="Arial" font-weight="bold">10</text></svg>`;
 
 const COMP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160"><rect x="90" y="52" width="108" height="9" rx="4" fill="#111"/><line x1="152" y1="61" x2="142" y2="86" stroke="#111" stroke-width="6" stroke-linecap="round"/><line x1="152" y1="61" x2="162" y2="86" stroke="#111" stroke-width="6" stroke-linecap="round"/><ellipse cx="62" cy="76" rx="36" ry="44" fill="#111" transform="rotate(-12 62 76)"/><ellipse cx="84" cy="36" rx="18" ry="17" fill="#111"/><ellipse cx="90" cy="62" rx="26" ry="10" fill="#111" transform="rotate(-8 90 62)"/><ellipse cx="36" cy="120" rx="30" ry="18" fill="#111" transform="rotate(18 36 120)"/><ellipse cx="72" cy="140" rx="36" ry="13" fill="#111"/></svg>`;
+
+/** Night-mode brightness (0.15 to 1). Web pages cannot set the phone's backlight, so a black layer does it. */
+const dimListeners = new Set<() => void>();
+let dimLevel = 0.6;
+function readDim() { try { const v = Number(localStorage.getItem('odin:dim')); if (Number.isFinite(v) && v >= 0.15 && v <= 1) dimLevel = v; } catch {} }
+function writeDim(v: number) { dimLevel = v; try { localStorage.setItem('odin:dim', String(v)); } catch {} dimListeners.forEach((f) => f()); }
+function useDim() {
+  const level = useSyncExternalStore((cb) => { dimListeners.add(cb); return () => { dimListeners.delete(cb); }; }, () => dimLevel, () => 0.6);
+  useEffect(() => { readDim(); dimListeners.forEach((f) => f()); }, []);
+  return level;
+}
+function DimControl() {
+  const level = useDim();
+  return <label className="dim-control"><span title="Night brightness">☾</span><input type="range" min="15" max="100" step="5" value={Math.round(level * 100)} aria-label="Night brightness" onChange={(event) => writeDim(Number(event.target.value) / 100)}/></label>;
+}
+/** Black layer over the whole app at night, plus the SVG filter that turns every canvas red-only. */
+function NightLayer({ night }: { night: boolean }) {
+  const level = useDim();
+  return <>
+    <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true" focusable="false"><filter id="odin-night-red" colorInterpolationFilters="sRGB"><feColorMatrix type="matrix" values="0.3 0.59 0.11 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/><feComponentTransfer><feFuncR type="gamma" amplitude="1" exponent="1.5" offset="0"/></feComponentTransfer></filter></svg>
+    {night && <div className="night-dim" style={{ opacity: 1 - level }} aria-hidden="true"/>}
+  </>;
+}
 
 const _svgCache: Record<string, HTMLImageElement | null> = {};
 const _svgQueue: Record<string, (() => void)[]> = {};
@@ -280,7 +303,10 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
         if (img) ctx.drawImage(img, tx - 62 * sc, ty - 80 * sc, 200 * sc, 160 * sc); }
     }
     const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : '';
-    const reticleColor = theme === 'night' ? 'rgba(255,0,0,.90)' : 'rgba(228,242,235,.95)';
+    // At night the canvas is passed through a red-only filter that maps brightness to red, so the
+    // reticle and cue are drawn white: brightest in, brightest red out. Scene colours stay dark.
+    const night = theme === 'night';
+    const reticleColor = night ? 'rgba(255,255,255,.95)' : 'rgba(228,242,235,.95)';
     const tickPx = optic.focalPlane === 'FFP' ? milPx : radius / 10; ctx.strokeStyle = reticleColor;
     if (optic.reticle === 'red-dot') { ctx.fillStyle = 'rgba(184,24,20,.92)'; ctx.shadowColor = '#ff3c32'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; }
     else if (optic.reticle === 'duplex') { ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx - radius * .36, cy); ctx.moveTo(cx + radius * .36, cy); ctx.lineTo(cx + radius, cy); ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy - radius * .36); ctx.moveTo(cx, cy + radius * .36); ctx.lineTo(cx, cy + radius); ctx.stroke(); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - radius * .36, cy); ctx.lineTo(cx - 9, cy); ctx.moveTo(cx + 9, cy); ctx.lineTo(cx + radius * .36, cy); ctx.moveTo(cx, cy - radius * .36); ctx.lineTo(cx, cy - 9); ctx.moveTo(cx, cy + 9); ctx.lineTo(cx, cy + radius * .36); ctx.stroke(); }
@@ -296,10 +322,10 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
     const verticalRadiusMil = coneSigmaMil > 0 ? 2 * Math.hypot(groupRadiusMil / 2, coneSigmaMil) : groupRadiusMil;
     const dispersionPx = Math.max(4, groupRadiusMil * milPx); const verticalPx = Math.max(4, verticalRadiusMil * milPx);
     ctx.fillStyle = 'rgba(255,75,54,.08)'; ctx.strokeStyle = 'rgba(255,115,90,.45)'; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.ellipse(tx, ty, dispersionPx, verticalPx, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(255,64,50,.98)'; ctx.shadowColor = '#ff493b'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(tx, ty, 2.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,100,82,.6)'; ctx.beginPath(); ctx.arc(tx, ty, 5.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = night ? '#fff' : 'rgba(255,64,50,.98)'; ctx.shadowColor = night ? '#fff' : '#ff493b'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(tx, ty, 2.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,100,82,.6)'; ctx.beginPath(); ctx.arc(tx, ty, 5.5, 0, Math.PI * 2); ctx.stroke();
     if (cueLimited) { ctx.fillStyle = '#ffbd78'; ctx.font = '700 9px Arial'; ctx.textAlign = 'center'; ctx.fillText('HOLD OUTSIDE VIEW', tx, Math.max(18, ty - 20)); }
     ctx.restore();
-    const vignette = ctx.createRadialGradient(cx, cy, radius * .72, cx, cy, radius); vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.95)'); ctx.fillStyle = vignette; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#315047'; ctx.lineWidth = 2; ctx.stroke();
+    const vignette = ctx.createRadialGradient(cx, cy, radius * .72, cx, cy, radius); vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.95)'); ctx.fillStyle = vignette; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = night ? 'rgba(255,255,255,.55)' : '#315047'; ctx.lineWidth = 2; ctx.stroke();
   });
   const lastTapRef = useRef(0);
   const handleTap = () => {
@@ -878,6 +904,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
           <div><small>CONFIDENCE</small><b>{solution.confidence}%</b></div>
         </div>
         <div className="sf-actions">
+          <DimControl/>
           <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
           {align.phase === 'done' && align.note && <span className="align-note" aria-live="polite">{align.note}</span>}<button className="align-button" onClick={align.start} disabled={align.phase === 'countdown' || align.phase === 'acquiring'}>{align.phase === 'done' ? '✓ Aligned' : 'ALIGN'}</button>
         </div>
@@ -1131,7 +1158,8 @@ export default function Home() {
   const cycleTheme = () => setTheme((t) => t === 'default' ? 'night' : t === 'night' ? 'day' : 'default');
   const themeLabel = theme === 'night' ? 'NIGHT' : theme === 'day' ? 'DAY' : 'SCOPE';
   return <main className="app-shell">
-    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
+    <NightLayer night={theme === 'night'}/>
+    <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <DimControl/> <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
     {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} align={align} onProfilesOpen={() => setView('profiles')}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
