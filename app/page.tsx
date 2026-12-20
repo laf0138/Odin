@@ -4,13 +4,14 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncE
 import { BallisticInputs, BallisticSolution, MAX_RANGE_YD, calculateBallistics, defaultInputs, trueMuzzleVelocity } from './lib/ballistics';
 import { elevationFromDial, rangeCardCsv } from './lib/range-card';
 import { Bullet, bulletDisplayName, bulletKey, bulletLabel, manufacturersOf, matchesCaliber, mergeBullets, parseBullets } from './lib/bullets';
-import { SensorReading, clockFromBearing, detectWindShear, parseSensorPayload, trimSamples } from './lib/sensors';
+import { RANGE_TARGETS, drawnScale, edgeErrPx, focalPxFromNormalized, focalPxFromReference, normalizeFocal, rangeUncertainty, stadiametricFix } from './lib/rangefinder';
+import { SensorReading, circularMeanDeg, clockFromBearing, detectWindShear, digitalZoomNeeded, headingFromOrientation, inclineFromTilt, parseSensorPayload, trimSamples } from './lib/sensors';
 
 type View = 'solver' | 'setup' | 'card' | 'profiles' | 'sessions';
 type ReticleMode = 'hold' | 'dial';
 type TargetStyle = 'steel' | 'paper' | 'game' | 'comp';
 type ReticleFamily = 'mil-tree' | 'mil-crosshair' | 'bdc' | 'duplex' | 'red-dot';
-type OpticPreset = { id: string; name: string; detail: string; focalPlane: 'FFP' | 'SFP'; unit: 'MIL' | 'MOA'; clickValue: number; minMag: number; maxMag: number; reticle: ReticleFamily };
+type OpticPreset = { id: string; name: string; detail: string; focalPlane: 'FFP' | 'SFP'; unit: 'MIL' | 'MOA'; clickValue: number; minMag: number; maxMag: number; reticle: ReticleFamily; turnMil?: number; travelMil?: number; fieldMilAtMax?: number };
 type Session = { id: string; createdAt: string; inputs: BallisticInputs; opticId?: string; elevation: number; windage: number };
 
 /**
@@ -43,6 +44,8 @@ const BUILTIN_PROFILES: Profile[] = [
 ];
 
 const OPTIC_PRESETS: OpticPreset[] = [
+  // Arken SH-4J GenII 6-24x50, MIL/VPR: 0.1 mil clicks, 8 mil per turn, 32 mil total internal travel, 20.88-5.22 ft @ 100 yd (17.4 mil across at 24x). Reticle is drawn as a generic MIL tree, not the exact VPR pattern.
+  { id: 'arken-sh4j-g2-mil', name: 'Arken SH-4J GenII', detail: 'MIL VPR FFP · 6–24×50 · 0.1 mil · 8 mil/turn', focalPlane: 'FFP', unit: 'MIL', clickValue: .1, minMag: 6, maxMag: 24, reticle: 'mil-tree', turnMil: 8, travelMil: 32, fieldMilAtMax: 17.4 },
   { id: 'precision-tree', name: 'Precision FFP', detail: 'MIL tree · 5–25×', focalPlane: 'FFP', unit: 'MIL', clickValue: .1, minMag: 5, maxMag: 25, reticle: 'mil-tree' },
   { id: 'precision-cross', name: 'Fine MIL FFP', detail: 'MIL crosshair · 3–18×', focalPlane: 'FFP', unit: 'MIL', clickValue: .1, minMag: 3, maxMag: 18, reticle: 'mil-crosshair' },
   { id: 'hunting-duplex', name: 'Hunting SFP', detail: 'Duplex · 3–9×', focalPlane: 'SFP', unit: 'MOA', clickValue: .25, minMag: 3, maxMag: 9, reticle: 'duplex' },
@@ -280,7 +283,7 @@ function ReticleCanvas({ solution, mode, targetStyle, magnification, targetSizeI
       const bg = ctx.createLinearGradient(0, 0, 0, h); bg.addColorStop(0, '#3e4e46'); bg.addColorStop(.5, '#72806e'); bg.addColorStop(1, '#1c2c20'); ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = '#1c2820'; ctx.fillRect(0, h * .7, w, h * .3);
     }
-    const visibleMilRadius = optic.reticle === 'red-dot' ? 35 : 10 * (optic.maxMag / (optic.focalPlane === 'SFP' ? optic.maxMag : clampNum(magnification, optic.minMag, optic.maxMag))); const milPx = radius / visibleMilRadius;
+    const visibleMilRadius = optic.reticle === 'red-dot' ? 35 : (optic.fieldMilAtMax ? optic.fieldMilAtMax / 2 : 10) * (optic.maxMag / (optic.focalPlane === 'SFP' ? optic.maxMag : clampNum(magnification, optic.minMag, optic.maxMag))); const milPx = radius / visibleMilRadius;
     const cueElevation = mode === 'hold' ? solution.target.elevationMil : 0; const cueWindage = mode === 'hold' ? solution.target.windageMil : 0;
     // Corrections are scope movements. A right-hand correction puts the reticle centre right of the
     // target, so the target sits LEFT of centre; canvas y grows downward, so an up correction puts it low.
@@ -495,18 +498,115 @@ function useCompass(onLock: (heading: number) => void) {
 type CompassApi = ReturnType<typeof useCompass>;
 
 /**
- * One-tap alignment: 3-second countdown, then simultaneously captures compass
- * heading (azimuth), device pitch (incline angle), GPS position, and weather.
- * Must be started from a user-gesture handler for the iOS orientation permission.
+ * Horizontal Angle: opens a round, live 8x view from the rear camera. The shooter lines the
+ * crosshair up on the target and taps Lock, which captures azimuth (compass), incline (tilt),
+ * GPS and weather in one step. There is no countdown.
+ *
+ * Camera, motion and location access are requested once, on first use, from a single explainer
+ * screen, and the outcome is remembered on this device. iOS Safari exposes no hardware zoom to
+ * web pages, so there the 8x is a digital crop of the camera's own field of view.
+ * open() must be called straight from a tap: iOS only grants motion access from a user gesture.
  */
-function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
-  const [phase, setPhase] = useState<'idle' | 'countdown' | 'acquiring' | 'done' | 'error'>('idle');
-  const [countdown, setCountdown] = useState(3);
+const HA_ZOOM = 8;
+const PERMS_KEY = 'odin:permissions';
+type PermState = 'granted' | 'denied' | 'unavailable' | 'unset'; // unset = not asked yet
+type PermRecord = { motion: PermState; camera: PermState; location: PermState; at: number };
+type HAPhase = 'idle' | 'intro' | 'starting' | 'live' | 'done' | 'error';
+type Sample = { t: number; v: number };
+
+function readPerms(): PermRecord | null {
+  try {
+    const raw = localStorage.getItem(PERMS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<PermRecord>;
+    const valid = (v: unknown): v is PermState => v === 'granted' || v === 'denied' || v === 'unavailable' || v === 'unset';
+    return valid(p.motion) && valid(p.camera) && valid(p.location) ? { motion: p.motion, camera: p.camera, location: p.location, at: Number(p.at) || 0 } : null;
+  } catch { return null; }
+}
+
+async function requestMotionPermission(): Promise<PermState> {
+  if (typeof DeviceOrientationEvent === 'undefined') return 'unavailable';
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const DOE = DeviceOrientationEvent as any;
+  if (typeof DOE.requestPermission !== 'function') return 'granted'; // Android and desktop need no prompt
+  try { return (await DOE.requestPermission()) === 'granted' ? 'granted' : 'denied'; } catch { return 'denied'; }
+}
+
+async function openRearCamera(): Promise<MediaStream> {
+  const devices = navigator.mediaDevices;
+  try {
+    return await devices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+  } catch (err) {
+    const name = (err as DOMException | undefined)?.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
+    return devices.getUserMedia({ video: true, audio: false }); // over-constrained: take whatever camera there is
+  }
+}
+
+/** Hardware zoom where the browser exposes it (Chrome on Android); the rest of the 8x is a digital crop. */
+async function applyZoom(track: MediaStreamTrack | undefined, target: number = HA_ZOOM): Promise<{ optical: number; digital: number }> {
+  let hardware: number | null = null;
+  let hardwareMin = 1;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const caps = (typeof track?.getCapabilities === 'function' ? track.getCapabilities() : {}) as any;
+    if (track && caps.zoom && typeof caps.zoom.max === 'number') {
+      hardwareMin = caps.zoom.min > 0 ? caps.zoom.min : 1;
+      const wanted = Math.min(target * hardwareMin, caps.zoom.max);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await track.applyConstraints({ advanced: [{ zoom: wanted } as any] });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const got = (track.getSettings() as any).zoom;
+      hardware = typeof got === 'number' ? got : wanted;
+    }
+  } catch { hardware = null; }
+  const digital = digitalZoomNeeded(target, hardware, hardwareMin);
+  return { optical: target / digital, digital };
+}
+
+function currentPosition(): Promise<GeolocationPosition | { denied: boolean }> {
+  return new Promise((resolve) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) { resolve({ denied: false }); return; }
+    navigator.geolocation.getCurrentPosition(resolve, (error) => resolve({ denied: error.code === 1 }), { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  });
+}
+
+/** GPS fix plus Open-Meteo conditions (same fields and rounding as the old ALIGN). Empty if no fix. */
+async function locationWeatherPatch(): Promise<Partial<BallisticInputs>> {
+  const patch: Partial<BallisticInputs> = {};
+  const result = await currentPosition();
+  if (!('coords' in result)) return patch;
+  const { latitude, longitude, altitude } = result.coords;
+  patch.latitudeDeg = Math.round(latitude * 10) / 10;
+  if (altitude !== null) patch.altitudeFt = Math.round(altitude * 3.28084);
+  if (navigator.onLine) {
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(4)}&longitude=${longitude.toFixed(4)}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&timezone=auto`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const c = ((await res.json()) as Record<string, unknown>)['current'] as Record<string, number | null> ?? {};
+        if (c.temperature_2m != null) patch.temperatureF = Math.round(c.temperature_2m * 10) / 10;
+        if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
+        if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
+        if (c.wind_speed_10m != null) patch.windSpeedMph = Math.round(c.wind_speed_10m * 10) / 10;
+        if (c.wind_direction_10m != null) patch.windFromDeg = c.wind_direction_10m;
+      }
+    } catch { /* GPS-only if weather fails */ }
+  }
+  return patch;
+}
+
+function useHorizontalAngle(onApply: (patch: Partial<BallisticInputs>) => void) {
+  const [phase, setPhase] = useState<HAPhase>('idle');
   const [note, setNote] = useState('');
+  const [perms, setPerms] = useState<PermRecord | null>(null);
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [zoom, setZoom] = useState({ optical: 1, digital: HA_ZOOM });
   const applyRef = useRef(onApply);
   useEffect(() => { applyRef.current = onApply; });
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const samplesRef = useRef<{ heading: number[]; beta: number[]; gamma: number[]; events: number }>({ heading: [], beta: [], gamma: [], events: 0 });
+  const streamRef = useRef<MediaStream | null>(null);
+  const runRef = useRef(0); // bumped on every start and close so a slow start can't outlive a close
+  const samplesRef = useRef<{ heading: Sample[]; beta: Sample[]; gamma: Sample[]; events: number }>({ heading: [], beta: [], gamma: [], events: 0 });
   const listenerRef = useRef<((event: DeviceOrientationEvent) => void) | null>(null);
 
   const stopSampling = useCallback(() => {
@@ -516,142 +616,497 @@ function useAlign(onApply: (patch: Partial<BallisticInputs>) => void) {
     listenerRef.current = null;
   }, []);
 
-  // Sample the whole countdown so a single event without a compass heading can't leave azimuth at 0.
+  const stopCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setStream(null);
+  }, []);
+
+  const shutdown = useCallback(() => { runRef.current += 1; stopSampling(); stopCamera(); }, [stopSampling, stopCamera]);
+  useEffect(() => shutdown, [shutdown]);
+
+  // Keep a rolling, timestamped buffer so Lock can average the steady moment before the tap, not the tap itself.
   const startSampling = useCallback(() => {
     stopSampling();
     samplesRef.current = { heading: [], beta: [], gamma: [], events: 0 };
+    const push = (list: Sample[], v: number, t: number) => { list.push({ t, v }); if (list.length > 240) list.splice(0, list.length - 240); };
     const handler = (event: DeviceOrientationEvent) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const anyEvent = event as any;
-      let h: number | null = null;
-      if (typeof anyEvent.webkitCompassHeading === 'number' && Number.isFinite(anyEvent.webkitCompassHeading)) h = anyEvent.webkitCompassHeading;
-      else if (event.absolute && typeof event.alpha === 'number' && Number.isFinite(event.alpha)) h = (360 - event.alpha) % 360;
-      samplesRef.current.events += 1;
-      if (h !== null) samplesRef.current.heading.push(h);
-      if (typeof event.beta === 'number' && Number.isFinite(event.beta) && typeof event.gamma === 'number' && Number.isFinite(event.gamma)) {
-        samplesRef.current.beta.push(event.beta); samplesRef.current.gamma.push(event.gamma);
-      }
+      const s = samplesRef.current;
+      const t = performance.now();
+      s.events += 1;
+      const h = headingFromOrientation(event as DeviceOrientationEvent & { webkitCompassHeading?: number });
+      if (h !== null) push(s.heading, h, t);
+      if (typeof event.beta === 'number' && Number.isFinite(event.beta) && typeof event.gamma === 'number' && Number.isFinite(event.gamma)) { push(s.beta, event.beta, t); push(s.gamma, event.gamma, t); }
     };
     listenerRef.current = handler;
     window.addEventListener('deviceorientation', handler, true);
     window.addEventListener('deviceorientationabsolute', handler as EventListener, true);
   }, [stopSampling]);
 
-  useEffect(() => () => {
-    stopSampling();
-    if (timerRef.current) clearInterval(timerRef.current);
-  }, [stopSampling]);
+  /** Latest smoothed heading and incline for the live readout. */
+  const peek = useCallback((): { heading: number | null; incline: number | null } => {
+    const s = samplesRef.current;
+    const last = (xs: Sample[]) => xs.slice(-6).map((x) => x.v);
+    const mean = (xs: number[]) => xs.reduce((sum, v) => sum + v, 0) / xs.length;
+    const beta = last(s.beta), gamma = last(s.gamma);
+    return { heading: circularMeanDeg(last(s.heading)), incline: beta.length ? inclineFromTilt(mean(beta), mean(gamma)) : null };
+  }, []);
 
-  const capture = useCallback(() => {
+  const begin = useCallback(async () => {
+    const run = ++runRef.current;
+    const stale = () => run !== runRef.current;
+    setNote(''); setPhase('starting');
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setPhase('error');
+      setNote('Camera, motion and GPS need a secure (https) connection. Open ODIN from its https address, then try again.');
+      return;
+    }
+    const prior = readPerms();
+    const record: PermRecord = { motion: 'unavailable', camera: 'unavailable', location: 'unavailable', at: Date.now() };
+    // Motion first: iOS only honours it while the tap's user gesture is still fresh.
+    record.motion = await requestMotionPermission();
+    if (stale()) return;
+    if (record.motion === 'granted') startSampling();
+    try {
+      const media = await openRearCamera();
+      if (stale()) { media.getTracks().forEach((track) => track.stop()); return; }
+      streamRef.current = media; setStream(media);
+      record.camera = 'granted';
+      setZoom(await applyZoom(media.getVideoTracks()[0]));
+    } catch (err) {
+      const name = (err as DOMException | undefined)?.name;
+      record.camera = name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'unavailable';
+    }
+    if (stale()) return;
+    if (record.camera !== 'granted') {
+      stopSampling();
+      safeWrite(PERMS_KEY, JSON.stringify(record)); setPerms(record);
+      setPhase('error');
+      setNote(record.camera === 'denied'
+        ? 'Camera access is blocked. Allow the camera for ODIN in the iPhone Settings app (Safari, or ODIN if installed), then tap Try again.'
+        : 'No usable camera was found on this device.');
+      return;
+    }
+    // Location: asked once, here, the first time. Afterwards just warm the fix so Lock is quick.
+    if (prior?.location === 'granted') { record.location = 'granted'; void currentPosition(); }
+    else { const fix = await currentPosition(); if (stale()) return; record.location = 'coords' in fix ? 'granted' : fix.denied ? 'denied' : 'unavailable'; }
+    safeWrite(PERMS_KEY, JSON.stringify(record)); setPerms(record);
+    setPhase('live');
+  }, [startSampling, stopSampling]);
+
+  const open = useCallback(() => {
+    if (phase === 'starting' || phase === 'live' || phase === 'intro') return;
+    const perms = readPerms();
+    if (perms === null || perms.motion === 'unset' || perms.location === 'unset') { setNote(''); setPhase('intro'); return; } // first use: explain once, then ask
+    void begin();
+  }, [phase, begin]);
+
+  const close = useCallback(() => { shutdown(); setPhase('idle'); }, [shutdown]);
+
+  const lock = useCallback(() => {
+    if (phase !== 'live') return;
+    const now = performance.now();
+    const s = samplesRef.current;
+    const settled = (xs: Sample[]) => { const w = xs.filter((x) => x.t >= now - 1200 && x.t <= now - 250); return (w.length >= 5 ? w : xs.slice(-15)).map((x) => x.v); };
+    const heading = settled(s.heading), beta = settled(s.beta), gamma = settled(s.gamma);
+    const mean = (xs: number[]) => xs.reduce((sum, v) => sum + v, 0) / xs.length;
     const patch: Partial<BallisticInputs> = {};
-    let patchSource = '';
-
-    // Average the last readings of the countdown (circular mean for the compass heading).
-    stopSampling();
-    const { heading, beta, gamma, events } = samplesRef.current;
-    const recentHeading = heading.slice(-15);
-    if (recentHeading.length) {
-      const x = recentHeading.reduce((sum, d) => sum + Math.cos(d * Math.PI / 180), 0);
-      const y = recentHeading.reduce((sum, d) => sum + Math.sin(d * Math.PI / 180), 0);
-      patch.azimuthDeg = Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) % 360;
-    }
-    // The phone is held upright with the camera toward the target. In ZXY Euler terms the
-    // camera axis (0,0,-1) has earth-frame vertical component -cos(beta)*cos(gamma), so the
-    // elevation of the line of sight is asin of that. Upright reads 0, tilted up reads positive.
-    const recentBeta = beta.slice(-15), recentGamma = gamma.slice(-15);
-    let inclineNote = '';
-    if (recentBeta.length) {
-      const rad = Math.PI / 180;
-      const mean = (xs: number[]) => xs.reduce((sum, v) => sum + v, 0) / xs.length;
-      const vertical = -Math.cos(mean(recentBeta) * rad) * Math.cos(mean(recentGamma) * rad);
-      // Within ~18 degrees of straight up or down the phone is flat, not aimed: don't guess.
-      if (Math.abs(vertical) > 0.95) inclineNote = 'Hold upright — incline unchanged';
-      else patch.inclineDeg = Math.max(-60, Math.min(60, Math.round(Math.asin(vertical) / rad)));
-    }
-    patchSource = `${recentHeading.length} compass samples`;
-
-    // GPS + weather (same logic as useLocationWeather.refresh).
-    const locationPromise = new Promise<void>((resolve) => {
-      if (!navigator.geolocation) { resolve(); return; }
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const { latitude, longitude, altitude } = position.coords;
-          patch.latitudeDeg = Math.round(latitude * 10) / 10;
-          if (altitude !== null) patch.altitudeFt = Math.round(altitude * 3.28084);
-          if (navigator.onLine) {
-            try {
-              const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(4)}&longitude=${longitude.toFixed(4)}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&timezone=auto`;
-              const res = await fetch(url);
-              if (res.ok) {
-                const c = ((await res.json()) as Record<string, unknown>)['current'] as Record<string, number | null> ?? {};
-                if (c.temperature_2m != null) patch.temperatureF = Math.round(c.temperature_2m * 10) / 10;
-                if (c.relative_humidity_2m != null) patch.humidityPct = Math.round(c.relative_humidity_2m);
-                if (c.surface_pressure != null) { patch.stationPressureInHg = Math.round(c.surface_pressure / 33.8639 * 100) / 100; patch.pressureIsStation = true; }
-                if (c.wind_speed_10m != null) patch.windSpeedMph = Math.round(c.wind_speed_10m * 10) / 10;
-                if (c.wind_direction_10m != null) {
-                  patch.windFromDeg = c.wind_direction_10m;
-                }
-              }
-            } catch { /* GPS-only if weather fails */ }
-          }
-          resolve();
-        },
-        () => resolve(),
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
-      );
+    const azimuth = circularMeanDeg(heading);
+    if (azimuth !== null) patch.azimuthDeg = azimuth;
+    const incline = beta.length ? inclineFromTilt(mean(beta), mean(gamma)) : null;
+    if (incline !== null) patch.inclineDeg = incline;
+    const events = s.events;
+    shutdown();
+    setPhase('done');
+    const headingNote = azimuth !== null
+      ? `Azimuth ${azimuth}° (${heading.length} compass samples)`
+      : events === 0
+        ? 'No orientation events — motion access blocked or unavailable; azimuth unchanged'
+        : `${events} orientation events but no compass heading — azimuth unchanged`;
+    const inclineNote = incline !== null ? `incline ${incline}°` : beta.length ? 'Hold upright — incline unchanged' : '';
+    if (Object.keys(patch).length) applyRef.current(patch);
+    setNote([headingNote, inclineNote, 'GPS & weather updating…'].filter(Boolean).join(' · '));
+    // The shooter doesn't wait on the GPS fix: angles are applied now, conditions follow.
+    void locationWeatherPatch().then((geo) => {
+      const got = Object.keys(geo).length > 0;
+      if (got) applyRef.current(geo);
+      setNote([headingNote, inclineNote, got ? 'GPS & weather updated' : 'no GPS fix — location & weather unchanged'].filter(Boolean).join(' · '));
     });
+  }, [phase, shutdown]);
 
-    locationPromise.then(() => {
-      applyRef.current(patch);
-      setPhase('done');
-      const headingNote = patch.azimuthDeg !== undefined
-        ? `Azimuth ${patch.azimuthDeg}° (${patchSource})`
-        : events === 0
-          ? 'No orientation events — motion access blocked or unavailable; azimuth unchanged'
-          : `${events} orientation events but no compass heading — azimuth unchanged`;
-      const tail = patch.inclineDeg !== undefined ? `incline ${patch.inclineDeg}°` : inclineNote;
-      // The result stays up until the next ALIGN or a cancel; it is the diagnostic for a bad reading.
-      setNote([headingNote, tail].filter(Boolean).join(' · '));
-    });
-  }, [stopSampling]);
+  // iOS stops the camera when the app is backgrounded; bring it back instead of leaving a frozen lens.
+  useEffect(() => {
+    if (phase !== 'live') return;
+    const onVisible = async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (streamRef.current?.getVideoTracks()[0]?.readyState === 'live') return;
+      const run = runRef.current;
+      try {
+        const media = await openRearCamera();
+        if (run !== runRef.current) { media.getTracks().forEach((track) => track.stop()); return; }
+        stopCamera(); streamRef.current = media; setStream(media);
+        setZoom(await applyZoom(media.getVideoTracks()[0]));
+      } catch { if (run === runRef.current) { shutdown(); setPhase('error'); setNote('The camera stopped. Tap Try again to restart it.'); } }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [phase, stopCamera, shutdown]);
 
-  const start = useCallback(async () => {
-    if (phase === 'countdown' || phase === 'acquiring') return;
-    // iOS 13+ requires permission for DeviceOrientationEvent from a gesture.
-    if (typeof DeviceOrientationEvent !== 'undefined') {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const DOE = DeviceOrientationEvent as any;
-      if (typeof DOE.requestPermission === 'function') {
-        try {
-          const result = await DOE.requestPermission();
-          if (result !== 'granted') { setPhase('error'); setNote('Motion permission denied — allow it in Safari Settings.'); return; }
-        } catch { setPhase('error'); setNote('Motion permission denied.'); return; }
-      }
-    }
-    startSampling();
-    setPhase('countdown'); setCountdown(3); setNote('');
-    let tick = 3;
-    const interval = setInterval(() => {
-      tick -= 1;
-      setCountdown(tick);
-      if (tick <= 0) {
-        clearInterval(interval);
-        setPhase('acquiring');
-        capture();
-      }
-    }, 1000);
-    timerRef.current = interval as unknown as ReturnType<typeof setTimeout>;
-  }, [phase, startSampling]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const cancel = useCallback(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    stopSampling();
-    setPhase('idle');
-  }, [stopSampling]);
-
-  return { start, cancel, phase, countdown, note };
+  return { open, begin, close, lock, peek, phase, note, perms, stream, zoom };
 }
-type AlignApi = ReturnType<typeof useAlign>;
+type HorizontalAngleApi = ReturnType<typeof useHorizontalAngle>;
+
+/** Round 8x camera view with a crosshair and live azimuth/incline. Owns its own 7 Hz readout state so the solver doesn't re-render. */
+function HorizontalAngleOverlay({ ha }: { ha: HorizontalAngleApi }) {
+  const { phase, stream, peek } = ha;
+  const [reading, setReading] = useState<{ heading: number | null; incline: number | null }>({ heading: null, incline: null });
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const active = phase === 'starting' || phase === 'live';
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setReading(peek()), 150);
+    return () => clearInterval(timer);
+  }, [active, peek]);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.srcObject = stream;
+    if (stream) video.play().catch(() => { /* autoplay is allowed for muted inline video; ignore */ });
+  }, [stream, phase]);
+  if (phase === 'idle' || phase === 'done') return null;
+  const mode = ha.zoom.digital <= 1.05 ? 'optical' : ha.zoom.optical <= 1.05 ? 'digital' : `${ha.zoom.optical.toFixed(1)}× optical + ${ha.zoom.digital.toFixed(1)}× digital`;
+  const warnings = [
+    ha.perms?.motion === 'denied' ? 'Motion access is blocked, so azimuth and incline can’t be read. Allow Motion & Orientation in Settings.' : '',
+    ha.perms?.motion === 'unavailable' ? 'This device has no motion sensors, so azimuth and incline can’t be read.' : '',
+    ha.perms?.location === 'denied' ? 'Location is blocked, so GPS and weather won’t update. Allow it in Settings.' : '',
+  ].filter(Boolean);
+  return <div className="ha-overlay" role="dialog" aria-label="Horizontal Angle">
+    <header className="ha-top"><b>Horizontal Angle</b><button className="ha-close" onClick={ha.close}>✕ Close</button></header>
+    {phase === 'intro' && <div className="ha-card">
+      <h2>Allow access once</h2>
+      <p>Horizontal Angle needs three things on this device. iOS will ask for each one now; ODIN remembers the answer and won’t explain this again.</p>
+      <ul><li><b>Camera</b> — the round 8× view</li><li><b>Motion &amp; orientation</b> — compass azimuth and incline</li><li><b>Location</b> — GPS, altitude and local weather</li></ul>
+      <button className="ha-lock" onClick={() => void ha.begin()}>Continue</button>
+    </div>}
+    {phase === 'error' && <div className="ha-card"><h2>Can’t open the camera</h2><p>{ha.note}</p><button className="ha-lock" onClick={ha.open}>Try again</button></div>}
+    {active && <>
+      <div className="ha-lens" style={{ ['--ha-zoom' as string]: ha.zoom.digital }}>
+        <video ref={videoRef} playsInline muted autoPlay aria-label="Rear camera view"/>
+        <svg className="ha-cross" viewBox="0 0 100 100" aria-hidden="true">
+          {[[50, 4, 50, 44], [50, 56, 50, 96], [4, 50, 44, 50], [56, 50, 96, 50]].map(([x1, y1, x2, y2]) => <g key={`${x1}-${y1}`}><line x1={x1} y1={y1} x2={x2} y2={y2} className="ha-cross-halo"/><line x1={x1} y1={y1} x2={x2} y2={y2} className="ha-cross-line"/></g>)}
+          <circle cx="50" cy="50" r="1.6" className="ha-cross-dot"/>
+        </svg>
+        {phase === 'starting' && <span className="ha-starting">Starting camera…</span>}
+      </div>
+      <div className="ha-zoom">{HA_ZOOM}× {mode}</div>
+      <div className="ha-read">
+        <div><small>AZIMUTH</small><b>{reading.heading !== null ? `${reading.heading}°` : '—'}</b></div>
+        <div><small>INCLINE</small><b>{reading.incline !== null ? `${reading.incline > 0 ? '+' : ''}${reading.incline}°` : '—'}</b></div>
+      </div>
+      {warnings.map((w) => <p key={w} className="ha-warn">{w}</p>)}
+      <button className="ha-lock" disabled={phase !== 'live'} onClick={ha.lock}>Lock angle</button>
+      <p className="ha-hint">Hold upright, aim the crosshair at the target, then tap Lock.</p>
+    </>}
+  </div>;
+}
+
+/**
+ * Camera stadiametric rangefinder. The shooter brackets a target of known size between two lines on the
+ * live (or frozen) camera picture and ODIN reads the range from the angle those lines span. The camera's
+ * focal length is not available to a web page, so it is measured once per phone by bracketing a known
+ * object at a known range ("Calibrate"). That constant belongs to the phone, not the rifle, so it is kept
+ * in its own device-level record rather than in a rifle profile. Everything runs offline.
+ */
+const RF_KEY = 'odin:rangefinder';
+const RF_ZOOMS = [2, 4, 8] as const;
+type RfAxis = 'height' | 'width';
+type RfCal = { fNorm: number; relErr: number; refIn: number; refYd: number; optical: number; at: number };
+type RfPrefs = { cal: RfCal | null; target: string; customIn: number; axis: RfAxis; refIn: number; refDist: number; refUnit: 'yd' | 'ft' | 'm'; zoom: number };
+const RF_DEFAULTS: RfPrefs = { cal: null, target: 'plate-18', customIn: 18, axis: 'height', refIn: 18, refDist: 100, refUnit: 'yd', zoom: 4 };
+const RF_UNIT_YD = { yd: 1, ft: 1 / 3, m: 1 / 0.9144 } as const;
+type RfPhase = 'idle' | 'intro' | 'starting' | 'live' | 'error';
+
+// The saved record is read through useSyncExternalStore so the static page renders defaults and the
+// device's own values appear after hydration without a setState-in-effect. rfMemory keeps working if
+// storage is blocked (private browsing) until the page is closed.
+let rfMemory: string | null = null;
+const rfListeners = new Set<() => void>();
+const subscribeRf = (listener: () => void) => { rfListeners.add(listener); window.addEventListener('storage', listener); return () => { rfListeners.delete(listener); window.removeEventListener('storage', listener); }; };
+const readRfRaw = (): string => { if (rfMemory !== null) return rfMemory; try { return localStorage.getItem(RF_KEY) ?? ''; } catch { return ''; } };
+
+function parseRfPrefs(raw: string): RfPrefs {
+  try {
+    if (!raw) return RF_DEFAULTS;
+    const p = JSON.parse(raw) as Partial<RfPrefs>;
+    const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : d);
+    const c = p.cal as Partial<RfCal> | null | undefined;
+    const cal: RfCal | null = c && typeof c.fNorm === 'number' && c.fNorm > 0.2 && c.fNorm < 6
+      ? { fNorm: c.fNorm, relErr: num(c.relErr, 0, 1, 0.1), refIn: num(c.refIn, 0.1, 1000, 18), refYd: num(c.refYd, 1, 5000, 100), optical: num(c.optical, 0.1, 50, 1), at: num(c.at, 0, 1e15, 0) }
+      : null;
+    return {
+      cal,
+      target: RANGE_TARGETS.some((t) => t.id === p.target) ? (p.target as string) : RF_DEFAULTS.target,
+      customIn: num(p.customIn, 0.5, 600, 18),
+      axis: p.axis === 'width' ? 'width' : 'height',
+      refIn: num(p.refIn, 0.5, 600, 18),
+      refDist: num(p.refDist, 0.5, 5000, 100),
+      refUnit: p.refUnit === 'ft' || p.refUnit === 'm' ? p.refUnit : 'yd',
+      zoom: (RF_ZOOMS as readonly number[]).includes(p.zoom as number) ? (p.zoom as number) : RF_DEFAULTS.zoom,
+    };
+  } catch { return RF_DEFAULTS; }
+}
+
+function useRangefinder(onApplyRange: (rangeYd: number) => void) {
+  const [phase, setPhase] = useState<RfPhase>('idle');
+  const [note, setNote] = useState('');
+  const [result, setResult] = useState('');
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [zoom, setZoom] = useState({ optical: 1, digital: RF_DEFAULTS.zoom });
+  const rawPrefs = useSyncExternalStore(subscribeRf, readRfRaw, () => '');
+  const prefs = useMemo(() => parseRfPrefs(rawPrefs), [rawPrefs]);
+  const applyRef = useRef(onApplyRange);
+  useEffect(() => { applyRef.current = onApplyRange; });
+  const streamRef = useRef<MediaStream | null>(null);
+  const runRef = useRef(0); // bumped on every start and close so a slow start can't outlive a close
+
+  const updatePrefs = useCallback((patch: Partial<RfPrefs>) => {
+    const next = JSON.stringify({ ...parseRfPrefs(readRfRaw()), ...patch });
+    rfMemory = next; safeWrite(RF_KEY, next);
+    rfListeners.forEach((listener) => listener());
+  }, []);
+  const saveCalibration = useCallback((cal: Omit<RfCal, 'at'>) => updatePrefs({ cal: { ...cal, at: Date.now() } }), [updatePrefs]);
+
+  const stopCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setStream(null);
+  }, []);
+  const shutdown = useCallback(() => { runRef.current += 1; stopCamera(); }, [stopCamera]);
+  useEffect(() => shutdown, [shutdown]);
+
+  const begin = useCallback(async () => {
+    const run = ++runRef.current;
+    const stale = () => run !== runRef.current;
+    setNote(''); setPhase('starting');
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setPhase('error');
+      setNote('The camera needs a secure (https) connection. Open ODIN from its https address, then try again.');
+      return;
+    }
+    const prior = readPerms();
+    let camera: PermState = 'unavailable';
+    try {
+      const media = await openRearCamera();
+      if (stale()) { media.getTracks().forEach((track) => track.stop()); return; }
+      streamRef.current = media; setStream(media);
+      camera = 'granted';
+      setZoom(await applyZoom(media.getVideoTracks()[0], parseRfPrefs(readRfRaw()).zoom));
+    } catch (err) {
+      const name = (err as DOMException | undefined)?.name;
+      camera = name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'unavailable';
+    }
+    if (stale()) return;
+    // Remember the camera answer in the shared record. Motion and location stay "unset" until Horizontal Angle asks.
+    safeWrite(PERMS_KEY, JSON.stringify({ motion: prior?.motion ?? 'unset', camera, location: prior?.location ?? 'unset', at: Date.now() }));
+    if (camera !== 'granted') {
+      setPhase('error');
+      setNote(camera === 'denied'
+        ? 'Camera access is blocked. Allow the camera for ODIN in the iPhone Settings app (Safari, or ODIN if installed), then tap Try again.'
+        : 'No usable camera was found on this device.');
+      return;
+    }
+    setPhase('live');
+  }, []);
+
+  const open = useCallback(() => {
+    if (phase !== 'idle' && phase !== 'error') return;
+    const perms = readPerms();
+    if (perms === null || perms.camera === 'unset') { setNote(''); setPhase('intro'); return; } // first use: explain once, then ask
+    void begin();
+  }, [phase, begin]);
+
+  const close = useCallback(() => { shutdown(); setPhase('idle'); }, [shutdown]);
+
+  const setZoomTarget = useCallback(async (target: number) => {
+    updatePrefs({ zoom: target });
+    setZoom(await applyZoom(streamRef.current?.getVideoTracks()[0], target));
+  }, [updatePrefs]);
+
+  const applyRange = useCallback((rangeYd: number, relErr: number, label: string) => {
+    const measured = Math.round(rangeYd);
+    const clamped = Math.min(MAX_RANGE_YD, Math.max(100, measured));
+    applyRef.current(clamped);
+    const held = clamped !== measured ? ` (measured ${measured} yd, held to ODIN’s ${clamped > measured ? '100 yd minimum' : 'maximum range'})` : '';
+    setResult(`Camera range ${clamped} yd ±${Math.round(relErr * 100)}% on ${label}${held}`);
+    shutdown(); setPhase('idle');
+  }, [shutdown]);
+
+  // iOS stops the camera when the app is backgrounded; bring it back instead of leaving a frozen picture.
+  useEffect(() => {
+    if (phase !== 'live') return;
+    const onVisible = async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (streamRef.current?.getVideoTracks()[0]?.readyState === 'live') return;
+      const run = runRef.current;
+      try {
+        const media = await openRearCamera();
+        if (run !== runRef.current) { media.getTracks().forEach((track) => track.stop()); return; }
+        stopCamera(); streamRef.current = media; setStream(media);
+        setZoom(await applyZoom(media.getVideoTracks()[0], parseRfPrefs(readRfRaw()).zoom));
+      } catch { if (run === runRef.current) { shutdown(); setPhase('error'); setNote('The camera stopped. Tap Try again to restart it.'); } }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [phase, stopCamera, shutdown]);
+
+  return { open, begin, close, phase, note, result, stream, zoom, prefs, updatePrefs, saveCalibration, setZoomTarget, applyRange };
+}
+type RangefinderApi = ReturnType<typeof useRangefinder>;
+
+/** Live camera with two draggable bracket lines. Owns its own picture and line state so the solver doesn't re-render while dragging. */
+function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
+  const { phase, stream, prefs, updatePrefs, saveCalibration, zoom } = rf;
+  const active = phase === 'starting' || phase === 'live';
+  const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dragRef = useRef<'a' | 'b' | null>(null);
+  const [lines, setLines] = useState({ a: 0.43, b: 0.57 }); // fractions along the measuring axis
+  const [selected, setSelected] = useState<'a' | 'b'>('a');
+  const [frozen, setFrozen] = useState(false);
+  const [calMsg, setCalMsg] = useState('');
+  const [geom, setGeom] = useState({ w: 0, h: 0, vw: 0, vh: 0 });
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.srcObject = stream;
+    if (stream) video.play().catch(() => { /* muted inline autoplay is allowed; ignore */ });
+  }, [stream, phase]);
+  useEffect(() => {
+    if (!active) return;
+    const read = () => {
+      const stage = stageRef.current, video = videoRef.current;
+      if (!stage || !video) return;
+      const box = stage.getBoundingClientRect();
+      setGeom((g) => (g.w === box.width && g.h === box.height && g.vw === video.videoWidth && g.vh === video.videoHeight ? g : { w: box.width, h: box.height, vw: video.videoWidth, vh: video.videoHeight }));
+    };
+    read();
+    const timer = setInterval(read, 250);
+    return () => { clearInterval(timer); setFrozen(false); setCalMsg(''); };
+  }, [active]);
+
+  if (phase === 'idle') return null;
+
+  const target = RANGE_TARGETS.find((t) => t.id === prefs.target) ?? RANGE_TARGETS[0];
+  const sizeIn = target.id === 'custom' ? prefs.customIn : target.sizeIn;
+  const heightMode = prefs.axis === 'height'; // measuring height means the two lines are horizontal
+  const axisLen = heightMode ? geom.h : geom.w;
+  const S = drawnScale(geom.w, geom.h, geom.vw, geom.vh, zoom.digital);
+  const fromCentre = (frac: number) => (frac * axisLen - axisLen / 2) / (S ?? 1); // source pixels off the image centre
+  const p1 = fromCentre(lines.a), p2 = fromCentre(lines.b);
+  const cal = prefs.cal;
+  const focalPx = cal && geom.vw > 0 ? focalPxFromNormalized(cal.fNorm, geom.vw, geom.vh, zoom.optical) : null;
+  const edge = S ? edgeErrPx(S) : 1;
+  const fix = S && focalPx ? stadiametricFix({ p1Px: p1, p2Px: p2, focalPx, sizeIn, sizeTolFrac: target.tolFrac, calTolFrac: cal?.relErr ?? 0, edgeErr: edge }) : null;
+  const pct = fix ? Math.round(fix.relErr * 100) : 0;
+  const refLabel = prefs.refDist === 100 && prefs.refUnit === 'yd' ? '100 yd' : `${prefs.refDist} ${prefs.refUnit}`;
+
+  const moveTo = (which: 'a' | 'b', clientX: number, clientY: number) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const box = stage.getBoundingClientRect();
+    const frac = heightMode ? (clientY - box.top) / box.height : (clientX - box.left) / box.width;
+    setLines((l) => ({ ...l, [which]: Math.min(1, Math.max(0, frac)) }));
+  };
+  const nudge = (dir: 1 | -1) => { if (axisLen > 0) setLines((l) => ({ ...l, [selected]: Math.min(1, Math.max(0, l[selected] + dir / axisLen)) })); };
+  const toggleFreeze = () => {
+    if (frozen) { setFrozen(false); return; }
+    const video = videoRef.current, canvas = canvasRef.current;
+    if (!video || !canvas || !video.videoWidth) return;
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    canvas.getContext('2d')?.drawImage(video, 0, 0);
+    setFrozen(true);
+  };
+  const calibrate = () => {
+    if (!S || !geom.vw) { setCalMsg('The camera picture isn’t ready yet.'); return; }
+    const refYd = prefs.refDist * RF_UNIT_YD[prefs.refUnit];
+    const f = focalPxFromReference(p1, p2, prefs.refIn, refYd);
+    const fNorm = f === null ? null : normalizeFocal(f, geom.vw, geom.vh, zoom.optical);
+    if (f === null || fNorm === null || fNorm < 0.2 || fNorm > 6) {
+      setCalMsg('That bracket doesn’t give a believable camera. Put the lines on the reference’s two edges and check its size and distance.');
+      return;
+    }
+    const span = Math.abs(p2 - p1);
+    const relErr = rangeUncertainty(span, edge, 0.01, 0.005) ?? 0.1;
+    saveCalibration({ fNorm, relErr, refIn: prefs.refIn, refYd, optical: zoom.optical });
+    setCalMsg(`Calibrated: ${(f / 1000).toFixed(2)} px per mil, ±${Math.round(relErr * 100)}%.${relErr > 0.05 ? ' The reference spans only ' + Math.round(span) + ' px; a larger or closer reference calibrates tighter.' : ''}`);
+  };
+
+  const handle = (which: 'a' | 'b') => <button
+    key={which}
+    className={`rf-handle rf-handle-${which}${selected === which ? ' selected' : ''}`}
+    aria-label={`Line ${which.toUpperCase()}: drag, or use the arrows`}
+    onPointerDown={(event) => { dragRef.current = which; setSelected(which); event.currentTarget.setPointerCapture(event.pointerId); event.preventDefault(); }}
+    onPointerMove={(event) => { if (dragRef.current === which) moveTo(which, event.clientX, event.clientY); }}
+    onPointerUp={() => { dragRef.current = null; }}
+    onPointerCancel={() => { dragRef.current = null; }}
+  >{which.toUpperCase()}</button>;
+
+  return <div className="rf-overlay" role="dialog" aria-label="Rangefinder">
+    <header className="ha-top"><b>Rangefinder</b>
+      {active && <div className="rf-zooms" role="group" aria-label="Zoom">{RF_ZOOMS.map((z) => <button key={z} className={prefs.zoom === z ? 'selected' : ''} onClick={() => void rf.setZoomTarget(z)}>{z}×</button>)}</div>}
+      <button className="ha-close" onClick={rf.close}>✕ Close</button>
+    </header>
+    {phase === 'intro' && <div className="ha-card">
+      <h2>Allow the camera once</h2>
+      <p>The rangefinder measures with the rear camera. iOS will ask now; ODIN remembers the answer and won’t explain this again. Nothing leaves your phone.</p>
+      <button className="ha-lock" onClick={() => void rf.begin()}>Continue</button>
+    </div>}
+    {phase === 'error' && <div className="ha-card"><h2>Can’t open the camera</h2><p>{rf.note}</p><button className="ha-lock" onClick={rf.open}>Try again</button></div>}
+    {active && <>
+      <div className="rf-stage" ref={stageRef} style={{ ['--rf-zoom' as string]: zoom.digital }}>
+        <video ref={videoRef} className="rf-media" playsInline muted autoPlay aria-label="Rear camera view"/>
+        <canvas ref={canvasRef} className="rf-media" style={{ display: frozen ? 'block' : 'none' }} aria-hidden="true"/>
+        <div className="rf-centre" aria-hidden="true"/>
+        {(['a', 'b'] as const).map((which) => <div key={which} className={`rf-line ${heightMode ? 'rf-line-h' : 'rf-line-v'}${selected === which ? ' selected' : ''}`} style={heightMode ? { top: lines[which] * axisLen } : { left: lines[which] * axisLen }}>{handle(which)}</div>)}
+        {phase === 'starting' && <span className="ha-starting">Starting camera…</span>}
+        {frozen && <span className="rf-frozen-tag">FROZEN</span>}
+      </div>
+      <div className="rf-panel">
+        <div className="rf-readout">
+          <div><small>RANGE</small><b>{fix ? Math.round(fix.rangeYd) : '—'}<i> yd</i></b></div>
+          <div className="rf-sub">{fix
+            ? `±${pct}% · ${Math.round(fix.lowYd)}–${Math.round(fix.highYd)} yd · ${Math.round(fix.rangeYd * 0.9144)} m · ${fix.mils.toFixed(2)} mil on ${sizeIn} in`
+            : cal ? 'Bracket the target with lines A and B' : 'Calibrate once, then bracket a target'}</div>
+        </div>
+        {!cal && <p className="ha-warn">Not calibrated. Put an {prefs.refIn} in target at a verified {refLabel}, bracket it, tap Calibrate. Once per phone.</p>}
+        {fix && fix.relErr > 0.15 && <p className="ha-warn">Low confidence (±{pct}%). Zoom in, steady the phone, or get closer.</p>}
+        <div className="rf-row">
+          <label className="rf-field"><span>TARGET</span><select aria-label="Target size" value={target.id} onChange={(event) => updatePrefs({ target: event.target.value })}>{RANGE_TARGETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
+          <div className="mini-buttons rf-axis" role="group" aria-label="Measure"><button className={heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'height' })}>Height</button><button className={!heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'width' })}>Width</button></div>
+        </div>
+        {target.id === 'custom' && <NumberInput label="Target size" value={prefs.customIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ customIn: v })}/>}
+        <div className="rf-row">
+          <button className="secondary" onClick={toggleFreeze}>{frozen ? 'Resume' : 'Freeze'}</button>
+          <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'up' : 'left'} one pixel`} onClick={() => nudge(-1)}>{heightMode ? '▲' : '◀'}</button>
+          <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'down' : 'right'} one pixel`} onClick={() => nudge(1)}>{heightMode ? '▼' : '▶'}</button>
+          <button className="ha-lock rf-apply" disabled={!fix || !cal} onClick={() => fix && rf.applyRange(fix.rangeYd, fix.relErr, target.label)}>Apply to range</button>
+        </div>
+        <button className="secondary rf-cal" onClick={calibrate}>{cal ? '↻ Recalibrate' : 'Calibrate'} at {refLabel}</button>
+        <p className="density-note rf-cal-note">{calMsg || (cal ? `Calibrated on ${cal.refIn} in at ${Math.round(cal.refYd)} yd · ±${Math.round(cal.relErr * 100)}%${cal.optical > 1.05 ? ` · at ${cal.optical.toFixed(1)}× optical` : ''}. Digital zoom doesn’t change it.` : 'Calibration is saved on this phone.')}</p>
+        <details className="reticle-settings"><summary>Reference object</summary>
+          <div className="setting-pair">
+            <NumberInput label="Size" value={prefs.refIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ refIn: v })}/>
+            <NumberInput label="Distance" value={prefs.refDist} unit={prefs.refUnit} step={prefs.refUnit === 'yd' ? 1 : 0.5} min={0.5} max={5000} onChange={(v) => updatePrefs({ refDist: v })}/>
+          </div>
+          <div className="mini-buttons" role="group" aria-label="Distance unit">{(['yd', 'ft', 'm'] as const).map((u) => <button key={u} className={prefs.refUnit === u ? 'selected' : ''} onClick={() => updatePrefs({ refUnit: u })}>{u}</button>)}</div>
+          <p className="density-note">The camera’s resolution, not the screen, limits accuracy: an 18 in target at 100 yd is only 5 mil across. A bigger or closer reference (for example US Letter at 5 yd) calibrates much tighter. Measure the distance with a tape or a known range.</p>
+        </details>
+      </div>
+    </>}
+  </div>;
+}
 
 function ShearAlert({ link }: { link: SensorLinkApi }) {
   if (!link.shear.shear) return null;
@@ -730,7 +1185,7 @@ function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExpor
   </section>;
 }
 
-function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, align, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; align: AlignApi; onProfilesOpen: () => void }) {
+function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, ha, rf, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; ha: HorizontalAngleApi; rf: RangefinderApi; onProfilesOpen: () => void }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const cycleOptic = () => { const idx = OPTIC_PRESETS.findIndex((p) => p.id === opticId); const next = OPTIC_PRESETS[(idx + 1) % OPTIC_PRESETS.length]; setOpticId(next.id); setMagnification(Math.round((next.minMag + next.maxMag) / 2)); };
   const profilePressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -750,7 +1205,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
     // Everything behind the dialog becomes inert so a screen reader or Tab key cannot wander into it,
     // and focus goes back to whatever opened the dialog when it closes.
     const opener = document.activeElement as HTMLElement | null;
-    const background = [...document.querySelectorAll('main.app-shell > *')].filter((el) => !el.matches('.solution-full, .align-overlay')) as HTMLElement[];
+    const background = [...document.querySelectorAll('main.app-shell > *')].filter((el) => !el.matches('.solution-full, .ha-overlay, .rf-overlay')) as HTMLElement[];
     background.forEach((el) => { el.inert = true; });
     document.querySelector<HTMLElement>('.sf-close')?.focus();
     return () => {
@@ -826,6 +1281,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
               <NumberInput label="Usable elevation" value={inputs.opticTravelMil} unit="MIL" step={0.5} min={0} max={40} onChange={(v) => set('opticTravelMil', v)}/>
             </div>
             <p className="density-note">Twist drives spin drift — use a negative value for a left-hand barrel. Sg {fmt(solution.stabilityFactor, 2)}. Usable elevation is the total dialable travel above zero with your rail and mount; leave at 0 to suppress the travel warning.</p>
+            {optic.travelMil && inputs.opticTravelMil !== optic.travelMil && <p className="density-note">{optic.name}: {optic.travelMil} {optic.unit} total internal travel. Your usable travel is what is left after your mount and zero. <button className="secondary" style={{marginLeft:6}} onClick={() => set('opticTravelMil', optic.travelMil ?? 0)}>Use {optic.travelMil}</button></p>}
           </section>
         </div>
         <div className="setup-col-right">
@@ -871,13 +1327,8 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
   </>;
 
   return <>
-    {(align.phase === 'countdown' || align.phase === 'acquiring') && (
-      <div className="align-overlay" role="status" aria-live="polite">
-        {align.phase === 'countdown'
-          ? <><span className="align-count">{align.countdown}</span><span className="align-label">Hold upright, camera toward target</span><button className="align-cancel" onClick={align.cancel}>Cancel</button></>
-          : <><span className="align-count align-count-acquiring">…</span><span className="align-label">Acquiring…</span></>}
-      </div>
-    )}
+    <HorizontalAngleOverlay ha={ha}/>
+    <RangefinderOverlay rf={rf}/>
     {fullView && (
       <div className="solution-full" role="dialog" aria-label="Firing solution">
         <header className="sf-top">
@@ -906,7 +1357,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
         <div className="sf-actions">
           <DimControl/>
           <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
-          {align.phase === 'done' && align.note && <span className="align-note" aria-live="polite">{align.note}</span>}<button className="align-button" onClick={align.start} disabled={align.phase === 'countdown' || align.phase === 'acquiring'}>{align.phase === 'done' ? '✓ Aligned' : 'ALIGN'}</button>
+          <button className="align-button" onClick={rf.open} disabled={rf.phase !== 'idle'} title="Measure range with the camera">Rangefinder</button>{ha.phase === 'done' && ha.note && <span className="align-note" aria-live="polite">{ha.note}</span>}<button className="align-button" onClick={ha.open} disabled={ha.phase === 'starting' || ha.phase === 'live' || ha.phase === 'intro'}>{ha.phase === 'done' ? '✓ Horizontal Angle' : 'Horizontal Angle'}</button>
         </div>
       </div>
     )}
@@ -914,21 +1365,21 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
       <div><p className="eyebrow">LIVE SOLUTION</p><h1>Long-range solution</h1><p className="subtle">{inputs.profileName} · {inputs.bulletWeightGr} gr · G7 {inputs.ballisticCoefficient} · {fmt(inputs.muzzleVelocityFps)} fps</p></div>
       <div className="heading-actions">
         <button
-          className={`align-button${align.phase === 'done' ? ' align-done' : ''}`}
-          onClick={align.start}
-          disabled={align.phase === 'countdown' || align.phase === 'acquiring'}
-          title="Point phone at target, tap to auto-fill azimuth, incline, GPS and weather"
+          className={`align-button${ha.phase === 'done' ? ' align-done' : ''}`}
+          onClick={ha.open}
+          disabled={ha.phase === 'starting' || ha.phase === 'live' || ha.phase === 'intro'}
+          title="Open the 8× camera view, line up the target, then lock azimuth, incline, GPS and weather"
         >
-          {align.phase === 'done' ? '✓ Aligned' : align.phase === 'countdown' ? `${align.countdown}…` : align.phase === 'acquiring' ? 'Acquiring…' : 'ALIGN'}
+          {ha.phase === 'done' ? '✓ Horizontal Angle' : 'Horizontal Angle'}
         </button>
-        {align.phase === 'done' && align.note && <span className="align-note" aria-live="polite">{align.note}</span>}
+        {ha.phase === 'done' && ha.note && <span className="align-note" aria-live="polite">{ha.note}</span>}
         <button className="secondary" onClick={onSave}>Save session</button>
         <button className="primary" onClick={() => setFullView(true)}>View solution</button>
       </div>
     </section>
     <div className="workspace">
       <aside className="input-column">
-        <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Range <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><div className="field-grid"><NumberInput label="Incline" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/></div></section>
+        <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Range <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><button className="secondary rf-open" onClick={rf.open} disabled={rf.phase !== 'idle'} title="Bracket a target of known size on the camera picture to read its range">Measure range with camera</button>{rf.result && <p className="density-note" aria-live="polite">{rf.result}</p>}<div className="field-grid"><NumberInput label="Incline" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/></div></section>
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className={locationWeather.source ? 'verified' : 'fresh'}>{locationWeather.source === 'gps+weather' ? 'GPS + WEATHER' : locationWeather.source === 'gps-only' ? 'GPS' : 'MANUAL'}</span></div><button className="secondary" style={{width:'100%',marginBottom:10}} onClick={locationWeather.refresh} disabled={locationWeather.status === 'locating' || locationWeather.status === 'fetching'}>{locationWeather.status === 'locating' ? 'Locating…' : locationWeather.status === 'fetching' ? 'Fetching weather…' : '↓ Fill from GPS & weather'}</button><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p>{locationWeather.note && <p className="density-note">{locationWeather.note}</p>}</section>
         <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Azimuth" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div>
           {compass.status === 'active'
@@ -945,7 +1396,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
             <h2>{reticleMode === 'hold' ? 'Place the target on the illuminated cue.' : 'Dial the solution, then center the target.'}</h2>
             <p>{reticleMode === 'hold' ? 'The center crosshair stays fixed. The red cue moves with the calculated elevation and wind hold.' : 'The illuminated cue returns to center while the required turret corrections remain visible below.'}</p>
             <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
-            <div className="reticle-readout"><span><small>{reticleMode === 'dial' ? 'ADDITIONAL ELEVATION' : 'REMAINING HOLD'}</small><b>{fmt(opticElevation, 1)} {optic.unit} {remainingElevationMil >= 0 ? '↑' : '↓'}</b>{reticleMode === 'dial' && <em>{Math.round(opticElevation / optic.clickValue)} clicks</em>}</span><span><small>{reticleMode === 'dial' ? 'DIAL WINDAGE' : 'WIND HOLD'}</small><b>{fmt(opticWindage, 1)} {optic.unit} {solution.target.windageMil >= 0 ? '→' : '←'}</b>{reticleMode === 'dial' && <em>{Math.round(opticWindage / optic.clickValue)} clicks</em>}</span></div><div className="current-dial-note">Turret reference: {currentDialRangeYd} yd · Total elevation solution: {fmt(solution.target.elevationMil * opticFactor, 1)} {optic.unit}{travelKnown ? ` · ${fmt(travelUsedMil, 1)} of ${fmt(inputs.opticTravelMil, 1)} MIL travel used` : ' · scope travel not recorded'}</div>
+            <div className="reticle-readout"><span><small>{reticleMode === 'dial' ? 'ADDITIONAL ELEVATION' : 'REMAINING HOLD'}</small><b>{fmt(opticElevation, 1)} {optic.unit} {remainingElevationMil >= 0 ? '↑' : '↓'}</b>{reticleMode === 'dial' && <em>{Math.round(opticElevation / optic.clickValue)} clicks</em>}</span><span><small>{reticleMode === 'dial' ? 'DIAL WINDAGE' : 'WIND HOLD'}</small><b>{fmt(opticWindage, 1)} {optic.unit} {solution.target.windageMil >= 0 ? '→' : '←'}</b>{reticleMode === 'dial' && <em>{Math.round(opticWindage / optic.clickValue)} clicks</em>}</span></div><div className="current-dial-note">Turret reference: {currentDialRangeYd} yd · Total elevation solution: {fmt(solution.target.elevationMil * opticFactor, 1)} {optic.unit}{optic.turnMil ? ` (${fmt(Math.abs(solution.target.elevationMil * opticFactor) / optic.turnMil, 1)} of ${optic.turnMil} ${optic.unit} turns)` : ''}{travelKnown ? ` · ${fmt(travelUsedMil, 1)} of ${fmt(inputs.opticTravelMil, 1)} MIL travel used` : ' · scope travel not recorded'}</div>
             <div className="scope-target-controls">
               <div className="scope-target-row"><span className="scope-target-label">TARGET</span><div className="mini-buttons"><button className={targetStyle === 'steel' ? 'selected' : ''} onClick={() => { setTargetStyle('steel'); setTargetSizeIn(18); }}>Steel</button><button className={targetStyle === 'paper' ? 'selected' : ''} onClick={() => { setTargetStyle('paper'); setTargetSizeIn(12); }}>Paper</button><button className={targetStyle === 'game' ? 'selected' : ''} onClick={() => { setTargetStyle('game'); setTargetSizeIn(36); }}>Field</button><button className={targetStyle === 'comp' ? 'selected' : ''} onClick={() => { setTargetStyle('comp'); setTargetSizeIn(20); }}>Comp</button></div></div>
               <label className="scope-zoom-label">ZOOM <b>{optic.focalPlane === 'SFP' ? `${optic.maxMag}× ref` : `${activeMag}×`}</b><input type="range" min={optic.minMag} max={optic.maxMag} step="1" value={activeMag} disabled={optic.minMag === optic.maxMag || optic.focalPlane === 'SFP'} onChange={(event) => setMagnification(Number(event.target.value))}/></label>
@@ -1143,7 +1594,8 @@ export default function Home() {
   const link = useSensorLink(applySensorReading);
   const locationWeather = useLocationWeather((patch) => setInputs((current) => ({ ...current, ...patch })));
   const compass = useCompass((heading) => setInputs((current) => ({ ...current, azimuthDeg: heading })));
-  const align = useAlign((patch) => setInputs((current) => ({ ...current, ...patch })));
+  const ha = useHorizontalAngle((patch) => setInputs((current) => ({ ...current, ...patch })));
+  const rf = useRangefinder((rangeYd) => setInputs((current) => ({ ...current, rangeYd })));
   const deleteProfile = (id: string) => { persistProfiles(userProfiles.filter((profile) => profile.id !== id)); flash('Profile deleted'); };
   const applyProfile = (patch: ProfilePatch) => { setInputs((current) => ({ ...current, ...patch })); setView('solver'); flash(`Loaded “${patch.profileName}”`); };
   const saveSession = () => {
@@ -1160,7 +1612,7 @@ export default function Home() {
   return <main className="app-shell">
     <NightLayer night={theme === 'night'}/>
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><DimControl/><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><div className="top-actions"><span className="sync-dot"/> Offline ready <button className="backup-button" onClick={downloadBackup}>↓ Backup</button><span className="unit-chip">IMPERIAL</span></div></header>
-    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} align={align} onProfilesOpen={() => setView('profiles')}/>}
+    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} ha={ha} rf={rf} onProfilesOpen={() => setView('profiles')}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])}/>}
     <footer><span>ODIN Engine · build {process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev'}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>

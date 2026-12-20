@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseSensorPayload, detectWindShear, bearingDelta, clockFromBearing, trimSamples } from '../app/lib/sensors.ts';
+import { parseSensorPayload, detectWindShear, bearingDelta, clockFromBearing, trimSamples, circularMeanDeg, inclineFromTilt, headingFromOrientation, digitalZoomNeeded } from '../app/lib/sensors.ts';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -82,5 +82,34 @@ ok(trimSamples(many, 30).every((s) => s.atSec >= 869), 'buffer is bounded by age
   const kept = trimSamples(shuffled, 120);
   ok(kept.length === 2 && kept[0].atSec === 480, 'out-of-order payloads are windowed by timestamp and sorted'); }
 assert.equal(trimSamples([]).length, 0, 'empty buffer trims to empty'); checks++;
+
+/* ---- Horizontal Angle capture helpers ---- */
+ok([0, 359].includes(circularMeanDeg([350, 10])), 'mean of 350 and 10 is north, not 180');
+near(circularMeanDeg([88, 90, 92]), 90, 0, 'circular mean of a tight cluster');
+near(circularMeanDeg([170, 190]), 180, 0, 'circular mean across south');
+assert.equal(circularMeanDeg([]), null, 'no headings, no mean'); checks++;
+assert.equal(circularMeanDeg([NaN]), null, 'non-finite headings are ignored'); checks++;
+
+// Upright phone (beta 90, gamma 0): line of sight is level. Tilting the top back (beta up) raises it.
+near(inclineFromTilt(90, 0), 0, 0, 'upright phone reads level');
+ok(inclineFromTilt(110, 0) > 0 && inclineFromTilt(70, 0) < 0, 'top tilted back looks up, forward looks down');
+near(inclineFromTilt(110, 0), 20, 0, '20 degrees back from upright is +20');
+near(inclineFromTilt(90 - 45, 0), -45, 0, '45 degrees forward is -45');
+assert.equal(inclineFromTilt(0, 0), null, 'phone flat on a table is not an aim'); checks++;
+assert.equal(inclineFromTilt(180, 0), null, 'phone face-down is not an aim'); checks++;
+assert.equal(inclineFromTilt(NaN, 0), null, 'bad tilt data returns null'); checks++;
+near(inclineFromTilt(160, 0), 60, 0, 'incline is clamped to +60');
+
+near(headingFromOrientation({ webkitCompassHeading: 271.4, alpha: 10, absolute: true }), 271.4, 1e-9, 'iOS heading wins');
+near(headingFromOrientation({ alpha: 90, absolute: true }), 270, 1e-9, 'absolute alpha converts to a compass bearing');
+assert.equal(headingFromOrientation({ alpha: 90, absolute: false }), null, 'relative alpha is not a compass heading'); checks++;
+assert.equal(headingFromOrientation({}), null, 'no data, no heading'); checks++;
+
+near(digitalZoomNeeded(8, null), 8, 1e-9, 'no hardware zoom: all 8x is digital');
+near(digitalZoomNeeded(8, 1, 1), 8, 1e-9, 'hardware at 1x leaves 8x digital');
+near(digitalZoomNeeded(8, 5, 1), 1.6, 1e-9, 'hardware 5x leaves 1.6x digital');
+near(digitalZoomNeeded(8, 8, 1), 1, 1e-9, 'hardware at target needs no digital zoom');
+near(digitalZoomNeeded(8, 12, 1), 1, 1e-9, 'digital zoom never drops below 1');
+near(digitalZoomNeeded(8, 2, 0.5), 2, 1e-9, 'hardware range starting below 1 is normalised');
 
 console.log(`Sensor link checks passed (${checks} assertions).`);
