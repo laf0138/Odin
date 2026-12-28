@@ -963,6 +963,8 @@ function useRangefinder(onApplyRange: (rangeYd: number) => void) {
 }
 type RangefinderApi = ReturnType<typeof useRangefinder>;
 
+const rfYd = (v: number) => (v < 20 ? v.toFixed(1) : String(Math.round(v)));
+
 /** Live camera with two draggable bracket lines. Owns its own picture and line state so the solver doesn't re-render while dragging. */
 function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
   const { phase, stream, prefs, updatePrefs, saveCalibration, zoom } = rf;
@@ -975,6 +977,7 @@ function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
   const [selected, setSelected] = useState<'a' | 'b'>('a');
   const [frozen, setFrozen] = useState(false);
   const [calMsg, setCalMsg] = useState('');
+  const [modeSel, setModeSel] = useState<'calibrate' | 'measure'>('measure'); // forced to 'calibrate' until the phone is calibrated
   const [geom, setGeom] = useState({ w: 0, h: 0, vw: 0, vh: 0 });
 
   useEffect(() => {
@@ -993,7 +996,7 @@ function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
     };
     read();
     const timer = setInterval(read, 250);
-    return () => { clearInterval(timer); setFrozen(false); setCalMsg(''); };
+    return () => { clearInterval(timer); setFrozen(false); setCalMsg(''); setModeSel('measure'); };
   }, [active]);
 
   if (phase === 'idle') return null;
@@ -1006,9 +1009,11 @@ function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
   const fromCentre = (frac: number) => (frac * axisLen - axisLen / 2) / (S ?? 1); // source pixels off the image centre
   const p1 = fromCentre(lines.a), p2 = fromCentre(lines.b);
   const cal = prefs.cal;
+  const mode = cal ? modeSel : 'calibrate';
+  const calibrating = mode === 'calibrate';
   const focalPx = cal && geom.vw > 0 ? focalPxFromNormalized(cal.fNorm, geom.vw, geom.vh, zoom.optical) : null;
   const edge = S ? edgeErrPx(S) : 1;
-  const fix = S && focalPx ? stadiametricFix({ p1Px: p1, p2Px: p2, focalPx, sizeIn, sizeTolFrac: target.tolFrac, calTolFrac: cal?.relErr ?? 0, edgeErr: edge }) : null;
+  const fix = S && focalPx ? stadiametricFix({ p1Px: p1, p2Px: p2, focalPx, sizeIn: calibrating ? prefs.refIn : sizeIn, sizeTolFrac: calibrating ? 0.01 : target.tolFrac, calTolFrac: cal?.relErr ?? 0, edgeErr: edge }) : null;
   const pct = fix ? Math.round(fix.relErr * 100) : 0;
   const refLabel = prefs.refDist === 100 && prefs.refUnit === 'yd' ? '100 yd' : `${prefs.refDist} ${prefs.refUnit}`;
 
@@ -1040,7 +1045,8 @@ function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
     const span = Math.abs(p2 - p1);
     const relErr = rangeUncertainty(span, edge, 0.01, 0.005) ?? 0.1;
     saveCalibration({ fNorm, relErr, refIn: prefs.refIn, refYd, optical: zoom.optical });
-    setCalMsg(`Calibrated: ${(f / 1000).toFixed(2)} px per mil, ±${Math.round(relErr * 100)}%.${relErr > 0.05 ? ' The reference spans only ' + Math.round(span) + ' px; a larger or closer reference calibrates tighter.' : ''}`);
+    setModeSel('calibrate');
+    setCalMsg(`Calibrated: ${(f / 1000).toFixed(2)} px per mil, ±${Math.round(relErr * 100)}%. The big number should now read about ${rfYd(refYd)} yd. Next tap 2 · Measure.${relErr > 0.05 ? ' The reference spans only ' + Math.round(span) + ' px; a larger or closer reference calibrates tighter.' : ''}`);
   };
 
   const handle = (which: 'a' | 'b') => <button
@@ -1052,6 +1058,15 @@ function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
     onPointerUp={() => { dragRef.current = null; }}
     onPointerCancel={() => { dragRef.current = null; }}
   >{which.toUpperCase()}</button>;
+
+  const edgesWord = heightMode ? 'top and bottom' : 'left and right';
+  const hint = calibrating ? `Drag A and B to the ${edgesWord} edges of the ${prefs.refIn} in object at ${refLabel}` : `Drag A and B to the ${edgesWord} edges of the target`;
+  const controls = <div className="rf-row">
+    <div className="mini-buttons rf-axis" role="group" aria-label="Measure"><button className={heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'height' })}>Height</button><button className={!heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'width' })}>Width</button></div>
+    <button className="secondary" onClick={toggleFreeze}>{frozen ? 'Resume' : 'Freeze'}</button>
+    <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'up' : 'left'} one pixel`} onClick={() => nudge(-1)}>{heightMode ? '▲' : '◀'}</button>
+    <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'down' : 'right'} one pixel`} onClick={() => nudge(1)}>{heightMode ? '▼' : '▶'}</button>
+  </div>;
 
   return <div className="rf-overlay" role="dialog" aria-label="Rangefinder">
     <header className="ha-top"><b>Rangefinder</b>
@@ -1070,39 +1085,42 @@ function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
         <canvas ref={canvasRef} className="rf-media" style={{ display: frozen ? 'block' : 'none' }} aria-hidden="true"/>
         <div className="rf-centre" aria-hidden="true"/>
         {(['a', 'b'] as const).map((which) => <div key={which} className={`rf-line ${heightMode ? 'rf-line-h' : 'rf-line-v'}${selected === which ? ' selected' : ''}`} style={heightMode ? { top: lines[which] * axisLen } : { left: lines[which] * axisLen }}>{handle(which)}</div>)}
+        <div className="rf-hud" aria-live="polite">
+          <b>{fix ? rfYd(fix.rangeYd) : '—'}<i> yd</i></b>
+          <span>{fix ? `±${pct}% · ${rfYd(fix.lowYd)}–${rfYd(fix.highYd)} yd · ${Math.round(fix.rangeYd * 0.9144)} m` : calibrating ? 'Not calibrated yet' : 'Bracket the target'}</span>
+        </div>
+        <div className="rf-hint">{hint}</div>
         {phase === 'starting' && <span className="ha-starting">Starting camera…</span>}
         {frozen && <span className="rf-frozen-tag">FROZEN</span>}
       </div>
       <div className="rf-panel">
-        <div className="rf-readout">
-          <div><small>RANGE</small><b>{fix ? Math.round(fix.rangeYd) : '—'}<i> yd</i></b></div>
-          <div className="rf-sub">{fix
-            ? `±${pct}% · ${Math.round(fix.lowYd)}–${Math.round(fix.highYd)} yd · ${Math.round(fix.rangeYd * 0.9144)} m · ${fix.mils.toFixed(2)} mil on ${sizeIn} in`
-            : cal ? 'Bracket the target with lines A and B' : 'Calibrate once, then bracket a target'}</div>
+        <div className="rf-tabs" role="tablist" aria-label="Step">
+          <button role="tab" aria-selected={calibrating} className={calibrating ? 'selected' : ''} onClick={() => { setModeSel('calibrate'); setCalMsg(''); }}>1 · Calibrate</button>
+          <button role="tab" aria-selected={!calibrating} className={!calibrating ? 'selected' : ''} disabled={!cal} onClick={() => { setModeSel('measure'); setCalMsg(''); }}>2 · Measure</button>
         </div>
-        {!cal && <p className="ha-warn">Not calibrated. Put an {prefs.refIn} in target at a verified {refLabel}, bracket it, tap Calibrate. Once per phone.</p>}
         {fix && fix.relErr > 0.15 && <p className="ha-warn">Low confidence (±{pct}%). Zoom in, steady the phone, or get closer.</p>}
-        <div className="rf-row">
-          <label className="rf-field"><span>TARGET</span><select aria-label="Target size" value={target.id} onChange={(event) => updatePrefs({ target: event.target.value })}>{RANGE_TARGETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
-          <div className="mini-buttons rf-axis" role="group" aria-label="Measure"><button className={heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'height' })}>Height</button><button className={!heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'width' })}>Width</button></div>
-        </div>
-        {target.id === 'custom' && <NumberInput label="Target size" value={prefs.customIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ customIn: v })}/>}
-        <div className="rf-row">
-          <button className="secondary" onClick={toggleFreeze}>{frozen ? 'Resume' : 'Freeze'}</button>
-          <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'up' : 'left'} one pixel`} onClick={() => nudge(-1)}>{heightMode ? '▲' : '◀'}</button>
-          <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'down' : 'right'} one pixel`} onClick={() => nudge(1)}>{heightMode ? '▼' : '▶'}</button>
-          <button className="ha-lock rf-apply" disabled={!fix || !cal} onClick={() => fix && rf.applyRange(fix.rangeYd, fix.relErr, target.label)}>Apply to range</button>
-        </div>
-        <button className="secondary rf-cal" onClick={calibrate}>{cal ? '↻ Recalibrate' : 'Calibrate'} at {refLabel}</button>
-        <p className="density-note rf-cal-note">{calMsg || (cal ? `Calibrated on ${cal.refIn} in at ${Math.round(cal.refYd)} yd · ±${Math.round(cal.relErr * 100)}%${cal.optical > 1.05 ? ` · at ${cal.optical.toFixed(1)}× optical` : ''}. Digital zoom doesn’t change it.` : 'Calibration is saved on this phone.')}</p>
-        <details className="reticle-settings"><summary>Reference object</summary>
+        {calibrating ? <>
+          <p className="rf-step">{cal ? 'Already calibrated. Redo only if the result looks off. ' : 'Do this once per phone. '}Put an object of known size at a measured distance, drag A and B onto its two edges, then tap the button.</p>
+          <div className="mini-buttons rf-presets" role="group" aria-label="Reference object">
+            <button className={prefs.refIn === 11 && prefs.refDist === 5 && prefs.refUnit === 'yd' ? 'selected' : ''} onClick={() => updatePrefs({ refIn: 11, refDist: 5, refUnit: 'yd' })}>Letter sheet · 5 yd</button>
+            <button className={prefs.refIn === 18 && prefs.refDist === 100 && prefs.refUnit === 'yd' ? 'selected' : ''} onClick={() => updatePrefs({ refIn: 18, refDist: 100, refUnit: 'yd' })}>18 in target · 100 yd</button>
+          </div>
           <div className="setting-pair">
-            <NumberInput label="Size" value={prefs.refIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ refIn: v })}/>
-            <NumberInput label="Distance" value={prefs.refDist} unit={prefs.refUnit} step={prefs.refUnit === 'yd' ? 1 : 0.5} min={0.5} max={5000} onChange={(v) => updatePrefs({ refDist: v })}/>
+            <NumberInput label="Object size" value={prefs.refIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ refIn: v })}/>
+            <NumberInput label="Distance to it" value={prefs.refDist} unit={prefs.refUnit} step={prefs.refUnit === 'yd' ? 1 : 0.5} min={0.5} max={5000} onChange={(v) => updatePrefs({ refDist: v })}/>
           </div>
           <div className="mini-buttons" role="group" aria-label="Distance unit">{(['yd', 'ft', 'm'] as const).map((u) => <button key={u} className={prefs.refUnit === u ? 'selected' : ''} onClick={() => updatePrefs({ refUnit: u })}>{u}</button>)}</div>
-          <p className="density-note">The camera’s resolution, not the screen, limits accuracy: an 18 in target at 100 yd is only 5 mil across. A bigger or closer reference (for example US Letter at 5 yd) calibrates much tighter. Measure the distance with a tape or a known range.</p>
-        </details>
+          {controls}
+          <button className="ha-lock rf-cal" onClick={calibrate}>{cal ? '↻ Recalibrate' : 'Calibrate'} at {refLabel}</button>
+          <p className="density-note rf-cal-note">{calMsg || (cal ? `Calibrated on ${cal.refIn} in at ${Math.round(cal.refYd)} yd · ±${Math.round(cal.relErr * 100)}%${cal.optical > 1.05 ? ` · at ${cal.optical.toFixed(1)}× optical` : ''}. Digital zoom doesn’t change it.` : 'Saved on this phone. A bigger or closer object calibrates tighter, so the Letter sheet beats an 18 in target at 100 yd. Measure the distance with a tape.')}</p>
+        </> : <>
+          <p className="rf-step">Pick the target, then drag A and B onto its two edges. The distance shows on the picture.</p>
+          <label className="rf-field"><span>TARGET</span><select aria-label="Target size" value={target.id} onChange={(event) => updatePrefs({ target: event.target.value })}>{RANGE_TARGETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
+          {target.id === 'custom' && <NumberInput label="Target size" value={prefs.customIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ customIn: v })}/>}
+          {controls}
+          <button className="ha-lock rf-apply" disabled={!fix || !cal} onClick={() => fix && rf.applyRange(fix.rangeYd, fix.relErr, target.label)}>Apply to range</button>
+          <p className="density-note rf-cal-note">{fix ? `Lines span ${fix.mils.toFixed(2)} mil on a ${sizeIn} in target. ` : ''}{cal ? `Calibrated on ${cal.refIn} in at ${Math.round(cal.refYd)} yd · ±${Math.round(cal.relErr * 100)}%.` : ''}</p>
+        </>}
       </div>
     </>}
   </div>;
