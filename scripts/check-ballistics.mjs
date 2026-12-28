@@ -229,6 +229,11 @@ const shift = calculateBallistics({ ...load, temperatureF: 20, powderTempTracksA
 ok(shift > 0.2, `a 50 F powder swing is worth more than 0.2 mil at 1000 yd, got ${shift.toFixed(2)}`);
 ok(calculateBallistics({ ...load, powderTempTracksAir: true, temperatureF: -400 }).muzzleVelocityFps >= 300, 'velocity cannot be driven below the envelope');
 
+// The shift must be reported whether or not a velocity spread has been entered.
+for (const sd of [0, 10]) {
+  ok(calculateBallistics({ ...load, temperatureF: 20, muzzleVelocitySdFps: sd }).warnings.some((w) => w.startsWith('Powder at')), `powder shift is warned with SD ${sd}`);
+}
+
 /* ------------------------------------------------------------------ *
  * 8d. Zero atmosphere. The bore angle is fixed at zeroing, so a rifle zeroed
  * indoors and shot in thin air must not be re-zeroed into today's conditions.
