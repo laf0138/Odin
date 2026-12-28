@@ -8,7 +8,6 @@ import { BackupManager, SessionReview } from './session-data';
 import { MapRange } from './map-range';
 import { createWorkspaceBackup, parseWorkspaceBackup, PROFILE_FIELDS, RECOVERY_KEY, replaceWorkspace, WORKSPACE_KEY, writeWorkspace } from './lib/workspace-data';
 import type { Profile, ProfilePatch, Session, Theme, WorkspaceBackup, WorkspaceData } from './lib/workspace-data';
-import { RANGE_TARGETS, drawnScale, edgeErrPx, focalPxFromNormalized, focalPxFromReference, normalizeFocal, rangeUncertainty, stadiametricFix } from './lib/rangefinder';
 import { SensorReading, circularMeanDeg, clockFromBearing, detectWindShear, digitalZoomNeeded, headingFromOrientation, inclineFromTilt, parseSensorPayload, trimSamples } from './lib/sensors';
 
 type View = 'solver' | 'setup' | 'card' | 'profiles' | 'sessions' | 'backup';
@@ -840,322 +839,6 @@ function HorizontalAngleOverlay({ ha }: { ha: HorizontalAngleApi }) {
   </div>;
 }
 
-/**
- * Camera stadiametric rangefinder. The shooter brackets a target of known size between two lines on the
- * live (or frozen) camera picture and ODIN reads the range from the angle those lines span. The camera's
- * focal length is not available to a web page, so it is measured once per phone by bracketing a known
- * object at a known range ("Calibrate"). That constant belongs to the phone, not the rifle, so it is kept
- * in its own device-level record rather than in a rifle profile. Everything runs offline.
- */
-const RF_KEY = 'odin:rangefinder';
-const RF_ZOOMS = [2, 4, 8] as const;
-type RfAxis = 'height' | 'width';
-type RfCal = { fNorm: number; relErr: number; refIn: number; refYd: number; optical: number; at: number };
-type RfPrefs = { cal: RfCal | null; target: string; customIn: number; axis: RfAxis; refIn: number; refDist: number; refUnit: 'yd' | 'ft' | 'm'; zoom: number };
-const RF_DEFAULTS: RfPrefs = { cal: null, target: 'plate-18', customIn: 18, axis: 'height', refIn: 18, refDist: 100, refUnit: 'yd', zoom: 4 };
-const RF_UNIT_YD = { yd: 1, ft: 1 / 3, m: 1 / 0.9144 } as const;
-type RfPhase = 'idle' | 'intro' | 'starting' | 'live' | 'error';
-
-// The saved record is read through useSyncExternalStore so the static page renders defaults and the
-// device's own values appear after hydration without a setState-in-effect. rfMemory keeps working if
-// storage is blocked (private browsing) until the page is closed.
-let rfMemory: string | null = null;
-const rfListeners = new Set<() => void>();
-const subscribeRf = (listener: () => void) => { rfListeners.add(listener); window.addEventListener('storage', listener); return () => { rfListeners.delete(listener); window.removeEventListener('storage', listener); }; };
-const readRfRaw = (): string => { if (rfMemory !== null) return rfMemory; try { return localStorage.getItem(RF_KEY) ?? ''; } catch { return ''; } };
-
-function parseRfPrefs(raw: string): RfPrefs {
-  try {
-    if (!raw) return RF_DEFAULTS;
-    const p = JSON.parse(raw) as Partial<RfPrefs>;
-    const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : d);
-    const c = p.cal as Partial<RfCal> | null | undefined;
-    const cal: RfCal | null = c && typeof c.fNorm === 'number' && c.fNorm > 0.2 && c.fNorm < 6
-      ? { fNorm: c.fNorm, relErr: num(c.relErr, 0, 1, 0.1), refIn: num(c.refIn, 0.1, 1000, 18), refYd: num(c.refYd, 1, 5000, 100), optical: num(c.optical, 0.1, 50, 1), at: num(c.at, 0, 1e15, 0) }
-      : null;
-    return {
-      cal,
-      target: RANGE_TARGETS.some((t) => t.id === p.target) ? (p.target as string) : RF_DEFAULTS.target,
-      customIn: num(p.customIn, 0.5, 600, 18),
-      axis: p.axis === 'width' ? 'width' : 'height',
-      refIn: num(p.refIn, 0.5, 600, 18),
-      refDist: num(p.refDist, 0.5, 5000, 100),
-      refUnit: p.refUnit === 'ft' || p.refUnit === 'm' ? p.refUnit : 'yd',
-      zoom: (RF_ZOOMS as readonly number[]).includes(p.zoom as number) ? (p.zoom as number) : RF_DEFAULTS.zoom,
-    };
-  } catch { return RF_DEFAULTS; }
-}
-
-function useRangefinder(onApplyRange: (rangeYd: number) => void) {
-  const [phase, setPhase] = useState<RfPhase>('idle');
-  const [note, setNote] = useState('');
-  const [result, setResult] = useState('');
-  const [stream, setStream] = useState<MediaStream | null>(null);
-  const [zoom, setZoom] = useState({ optical: 1, digital: RF_DEFAULTS.zoom });
-  const rawPrefs = useSyncExternalStore(subscribeRf, readRfRaw, () => '');
-  const prefs = useMemo(() => parseRfPrefs(rawPrefs), [rawPrefs]);
-  const applyRef = useRef(onApplyRange);
-  useEffect(() => { applyRef.current = onApplyRange; });
-  const streamRef = useRef<MediaStream | null>(null);
-  const runRef = useRef(0); // bumped on every start and close so a slow start can't outlive a close
-
-  const updatePrefs = useCallback((patch: Partial<RfPrefs>) => {
-    const next = JSON.stringify({ ...parseRfPrefs(readRfRaw()), ...patch });
-    rfMemory = next; safeWrite(RF_KEY, next);
-    rfListeners.forEach((listener) => listener());
-  }, []);
-  const saveCalibration = useCallback((cal: Omit<RfCal, 'at'>) => updatePrefs({ cal: { ...cal, at: Date.now() } }), [updatePrefs]);
-
-  const stopCamera = useCallback(() => {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    setStream(null);
-  }, []);
-  const shutdown = useCallback(() => { runRef.current += 1; stopCamera(); }, [stopCamera]);
-  useEffect(() => shutdown, [shutdown]);
-
-  const begin = useCallback(async () => {
-    const run = ++runRef.current;
-    const stale = () => run !== runRef.current;
-    setNote(''); setPhase('starting');
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-      setPhase('error');
-      setNote('The camera needs a secure (https) connection. Open ODIN from its https address, then try again.');
-      return;
-    }
-    const prior = readPerms();
-    let camera: PermState = 'unavailable';
-    try {
-      const media = await openRearCamera();
-      if (stale()) { media.getTracks().forEach((track) => track.stop()); return; }
-      streamRef.current = media; setStream(media);
-      camera = 'granted';
-      setZoom(await applyZoom(media.getVideoTracks()[0], parseRfPrefs(readRfRaw()).zoom));
-    } catch (err) {
-      const name = (err as DOMException | undefined)?.name;
-      camera = name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'unavailable';
-    }
-    if (stale()) return;
-    // Remember the camera answer in the shared record. Motion and location stay "unset" until Horizontal Angle asks.
-    safeWrite(PERMS_KEY, JSON.stringify({ motion: prior?.motion ?? 'unset', camera, location: prior?.location ?? 'unset', at: Date.now() }));
-    if (camera !== 'granted') {
-      setPhase('error');
-      setNote(camera === 'denied'
-        ? 'Camera access is blocked. Allow the camera for ODIN in the iPhone Settings app (Safari, or ODIN if installed), then tap Try again.'
-        : 'No usable camera was found on this device.');
-      return;
-    }
-    setPhase('live');
-  }, []);
-
-  const open = useCallback(() => {
-    if (phase !== 'idle' && phase !== 'error') return;
-    const perms = readPerms();
-    if (perms === null || perms.camera === 'unset') { setNote(''); setPhase('intro'); return; } // first use: explain once, then ask
-    void begin();
-  }, [phase, begin]);
-
-  const close = useCallback(() => { shutdown(); setPhase('idle'); }, [shutdown]);
-
-  const setZoomTarget = useCallback(async (target: number) => {
-    updatePrefs({ zoom: target });
-    setZoom(await applyZoom(streamRef.current?.getVideoTracks()[0], target));
-  }, [updatePrefs]);
-
-  const applyRange = useCallback((rangeYd: number, relErr: number, label: string) => {
-    const measured = Math.round(rangeYd);
-    const clamped = Math.min(MAX_RANGE_YD, Math.max(100, measured));
-    applyRef.current(clamped);
-    const held = clamped !== measured ? ` (measured ${measured} yd, held to ODIN’s ${clamped > measured ? '100 yd minimum' : 'maximum range'})` : '';
-    setResult(`Camera range ${clamped} yd ±${Math.round(relErr * 100)}% on ${label}${held}`);
-    shutdown(); setPhase('idle');
-  }, [shutdown]);
-
-  // iOS stops the camera when the app is backgrounded; bring it back instead of leaving a frozen picture.
-  useEffect(() => {
-    if (phase !== 'live') return;
-    const onVisible = async () => {
-      if (document.visibilityState !== 'visible') return;
-      if (streamRef.current?.getVideoTracks()[0]?.readyState === 'live') return;
-      const run = runRef.current;
-      try {
-        const media = await openRearCamera();
-        if (run !== runRef.current) { media.getTracks().forEach((track) => track.stop()); return; }
-        stopCamera(); streamRef.current = media; setStream(media);
-        setZoom(await applyZoom(media.getVideoTracks()[0], parseRfPrefs(readRfRaw()).zoom));
-      } catch { if (run === runRef.current) { shutdown(); setPhase('error'); setNote('The camera stopped. Tap Try again to restart it.'); } }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [phase, stopCamera, shutdown]);
-
-  return { open, begin, close, phase, note, result, stream, zoom, prefs, updatePrefs, saveCalibration, setZoomTarget, applyRange };
-}
-type RangefinderApi = ReturnType<typeof useRangefinder>;
-
-const rfYd = (v: number) => (v < 20 ? v.toFixed(1) : String(Math.round(v)));
-
-/** Live camera with two draggable bracket lines. Owns its own picture and line state so the solver doesn't re-render while dragging. */
-function RangefinderOverlay({ rf }: { rf: RangefinderApi }) {
-  const { phase, stream, prefs, updatePrefs, saveCalibration, zoom } = rf;
-  const active = phase === 'starting' || phase === 'live';
-  const stageRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragRef = useRef<'a' | 'b' | null>(null);
-  const [lines, setLines] = useState({ a: 0.43, b: 0.57 }); // fractions along the measuring axis
-  const [selected, setSelected] = useState<'a' | 'b'>('a');
-  const [frozen, setFrozen] = useState(false);
-  const [calMsg, setCalMsg] = useState('');
-  const [modeSel, setModeSel] = useState<'calibrate' | 'measure'>('measure'); // forced to 'calibrate' until the phone is calibrated
-  const [geom, setGeom] = useState({ w: 0, h: 0, vw: 0, vh: 0 });
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.srcObject = stream;
-    if (stream) video.play().catch(() => { /* muted inline autoplay is allowed; ignore */ });
-  }, [stream, phase]);
-  useEffect(() => {
-    if (!active) return;
-    const read = () => {
-      const stage = stageRef.current, video = videoRef.current;
-      if (!stage || !video) return;
-      const box = stage.getBoundingClientRect();
-      setGeom((g) => (g.w === box.width && g.h === box.height && g.vw === video.videoWidth && g.vh === video.videoHeight ? g : { w: box.width, h: box.height, vw: video.videoWidth, vh: video.videoHeight }));
-    };
-    read();
-    const timer = setInterval(read, 250);
-    return () => { clearInterval(timer); setFrozen(false); setCalMsg(''); setModeSel('measure'); };
-  }, [active]);
-
-  if (phase === 'idle') return null;
-
-  const target = RANGE_TARGETS.find((t) => t.id === prefs.target) ?? RANGE_TARGETS[0];
-  const sizeIn = target.id === 'custom' ? prefs.customIn : target.sizeIn;
-  const heightMode = prefs.axis === 'height'; // measuring height means the two lines are horizontal
-  const axisLen = heightMode ? geom.h : geom.w;
-  const S = drawnScale(geom.w, geom.h, geom.vw, geom.vh, zoom.digital);
-  const fromCentre = (frac: number) => (frac * axisLen - axisLen / 2) / (S ?? 1); // source pixels off the image centre
-  const p1 = fromCentre(lines.a), p2 = fromCentre(lines.b);
-  const cal = prefs.cal;
-  const mode = cal ? modeSel : 'calibrate';
-  const calibrating = mode === 'calibrate';
-  const focalPx = cal && geom.vw > 0 ? focalPxFromNormalized(cal.fNorm, geom.vw, geom.vh, zoom.optical) : null;
-  const edge = S ? edgeErrPx(S) : 1;
-  const fix = S && focalPx ? stadiametricFix({ p1Px: p1, p2Px: p2, focalPx, sizeIn: calibrating ? prefs.refIn : sizeIn, sizeTolFrac: calibrating ? 0.01 : target.tolFrac, calTolFrac: cal?.relErr ?? 0, edgeErr: edge }) : null;
-  const pct = fix ? Math.round(fix.relErr * 100) : 0;
-  const refLabel = prefs.refDist === 100 && prefs.refUnit === 'yd' ? '100 yd' : `${prefs.refDist} ${prefs.refUnit}`;
-
-  const moveTo = (which: 'a' | 'b', clientX: number, clientY: number) => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const box = stage.getBoundingClientRect();
-    const frac = heightMode ? (clientY - box.top) / box.height : (clientX - box.left) / box.width;
-    setLines((l) => ({ ...l, [which]: Math.min(1, Math.max(0, frac)) }));
-  };
-  const nudge = (dir: 1 | -1) => { if (axisLen > 0) setLines((l) => ({ ...l, [selected]: Math.min(1, Math.max(0, l[selected] + dir / axisLen)) })); };
-  const toggleFreeze = () => {
-    if (frozen) { setFrozen(false); return; }
-    const video = videoRef.current, canvas = canvasRef.current;
-    if (!video || !canvas || !video.videoWidth) return;
-    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-    canvas.getContext('2d')?.drawImage(video, 0, 0);
-    setFrozen(true);
-  };
-  const calibrate = () => {
-    if (!S || !geom.vw) { setCalMsg('The camera picture isn’t ready yet.'); return; }
-    const refYd = prefs.refDist * RF_UNIT_YD[prefs.refUnit];
-    const f = focalPxFromReference(p1, p2, prefs.refIn, refYd);
-    const fNorm = f === null ? null : normalizeFocal(f, geom.vw, geom.vh, zoom.optical);
-    if (f === null || fNorm === null || fNorm < 0.2 || fNorm > 6) {
-      setCalMsg('That bracket doesn’t give a believable camera. Put the lines on the reference’s two edges and check its size and distance.');
-      return;
-    }
-    const span = Math.abs(p2 - p1);
-    const relErr = rangeUncertainty(span, edge, 0.01, 0.005) ?? 0.1;
-    saveCalibration({ fNorm, relErr, refIn: prefs.refIn, refYd, optical: zoom.optical });
-    setModeSel('calibrate');
-    setCalMsg(`Calibrated: ${(f / 1000).toFixed(2)} px per mil, ±${Math.round(relErr * 100)}%. The big number should now read about ${rfYd(refYd)} yd. Next tap 2 · Measure.${relErr > 0.05 ? ' The reference spans only ' + Math.round(span) + ' px; a larger or closer reference calibrates tighter.' : ''}`);
-  };
-
-  const handle = (which: 'a' | 'b') => <button
-    key={which}
-    className={`rf-handle rf-handle-${which}${selected === which ? ' selected' : ''}`}
-    aria-label={`Line ${which.toUpperCase()}: drag, or use the arrows`}
-    onPointerDown={(event) => { dragRef.current = which; setSelected(which); event.currentTarget.setPointerCapture(event.pointerId); event.preventDefault(); }}
-    onPointerMove={(event) => { if (dragRef.current === which) moveTo(which, event.clientX, event.clientY); }}
-    onPointerUp={() => { dragRef.current = null; }}
-    onPointerCancel={() => { dragRef.current = null; }}
-  >{which.toUpperCase()}</button>;
-
-  const edgesWord = heightMode ? 'top and bottom' : 'left and right';
-  const hint = calibrating ? `Drag A and B to the ${edgesWord} edges of the ${prefs.refIn} in object at ${refLabel}` : `Drag A and B to the ${edgesWord} edges of the target`;
-  const controls = <div className="rf-row">
-    <div className="mini-buttons rf-axis" role="group" aria-label="Measure"><button className={heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'height' })}>Height</button><button className={!heightMode ? 'selected' : ''} onClick={() => updatePrefs({ axis: 'width' })}>Width</button></div>
-    <button className="secondary" onClick={toggleFreeze}>{frozen ? 'Resume' : 'Freeze'}</button>
-    <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'up' : 'left'} one pixel`} onClick={() => nudge(-1)}>{heightMode ? '▲' : '◀'}</button>
-    <button className="secondary rf-nudge" aria-label={`Move line ${selected.toUpperCase()} ${heightMode ? 'down' : 'right'} one pixel`} onClick={() => nudge(1)}>{heightMode ? '▼' : '▶'}</button>
-  </div>;
-
-  return <div className="rf-overlay" role="dialog" aria-label="Rangefinder">
-    <header className="ha-top"><b>Rangefinder</b>
-      {active && <div className="rf-zooms" role="group" aria-label="Zoom">{RF_ZOOMS.map((z) => <button key={z} className={prefs.zoom === z ? 'selected' : ''} onClick={() => void rf.setZoomTarget(z)}>{z}×</button>)}</div>}
-      <button className="ha-close" onClick={rf.close}>✕ Close</button>
-    </header>
-    {phase === 'intro' && <div className="ha-card">
-      <h2>Allow the camera once</h2>
-      <p>The rangefinder measures with the rear camera. iOS will ask now; ODIN remembers the answer and won’t explain this again. Nothing leaves your phone.</p>
-      <button className="ha-lock" onClick={() => void rf.begin()}>Continue</button>
-    </div>}
-    {phase === 'error' && <div className="ha-card"><h2>Can’t open the camera</h2><p>{rf.note}</p><button className="ha-lock" onClick={rf.open}>Try again</button></div>}
-    {active && <>
-      <div className="rf-stage" ref={stageRef} style={{ ['--rf-zoom' as string]: zoom.digital }}>
-        <video ref={videoRef} className="rf-media" playsInline muted autoPlay aria-label="Rear camera view"/>
-        <canvas ref={canvasRef} className="rf-media" style={{ display: frozen ? 'block' : 'none' }} aria-hidden="true"/>
-        <div className="rf-centre" aria-hidden="true"/>
-        {(['a', 'b'] as const).map((which) => <div key={which} className={`rf-line ${heightMode ? 'rf-line-h' : 'rf-line-v'}${selected === which ? ' selected' : ''}`} style={heightMode ? { top: lines[which] * axisLen } : { left: lines[which] * axisLen }}>{handle(which)}</div>)}
-        <div className="rf-hud" aria-live="polite">
-          <b>{fix ? rfYd(fix.rangeYd) : '—'}<i> yd</i></b>
-          <span>{fix ? `±${pct}% · ${rfYd(fix.lowYd)}–${rfYd(fix.highYd)} yd · ${Math.round(fix.rangeYd * 0.9144)} m` : calibrating ? 'Not calibrated yet' : 'Bracket the target'}</span>
-        </div>
-        <div className="rf-hint">{hint}</div>
-        {phase === 'starting' && <span className="ha-starting">Starting camera…</span>}
-        {frozen && <span className="rf-frozen-tag">FROZEN</span>}
-      </div>
-      <div className="rf-panel">
-        <div className="rf-tabs" role="tablist" aria-label="Step">
-          <button role="tab" aria-selected={calibrating} className={calibrating ? 'selected' : ''} onClick={() => { setModeSel('calibrate'); setCalMsg(''); }}>1 · Calibrate</button>
-          <button role="tab" aria-selected={!calibrating} className={!calibrating ? 'selected' : ''} disabled={!cal} onClick={() => { setModeSel('measure'); setCalMsg(''); }}>2 · Measure</button>
-        </div>
-        {fix && fix.relErr > 0.15 && <p className="ha-warn">Low confidence (±{pct}%). Zoom in, steady the phone, or get closer.</p>}
-        {calibrating ? <>
-          <p className="rf-step">{cal ? 'Already calibrated. Redo only if the result looks off. ' : 'Do this once per phone. '}Put an object of known size at a measured distance, drag A and B onto its two edges, then tap the button.</p>
-          <div className="mini-buttons rf-presets" role="group" aria-label="Reference object">
-            <button className={prefs.refIn === 11 && prefs.refDist === 5 && prefs.refUnit === 'yd' ? 'selected' : ''} onClick={() => updatePrefs({ refIn: 11, refDist: 5, refUnit: 'yd' })}>Letter sheet · 5 yd</button>
-            <button className={prefs.refIn === 18 && prefs.refDist === 100 && prefs.refUnit === 'yd' ? 'selected' : ''} onClick={() => updatePrefs({ refIn: 18, refDist: 100, refUnit: 'yd' })}>18 in target · 100 yd</button>
-          </div>
-          <div className="setting-pair">
-            <NumberInput label="Object size" value={prefs.refIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ refIn: v })}/>
-            <NumberInput label="Distance to it" value={prefs.refDist} unit={prefs.refUnit} step={prefs.refUnit === 'yd' ? 1 : 0.5} min={0.5} max={5000} onChange={(v) => updatePrefs({ refDist: v })}/>
-          </div>
-          <div className="mini-buttons" role="group" aria-label="Distance unit">{(['yd', 'ft', 'm'] as const).map((u) => <button key={u} className={prefs.refUnit === u ? 'selected' : ''} onClick={() => updatePrefs({ refUnit: u })}>{u}</button>)}</div>
-          {controls}
-          <button className="ha-lock rf-cal" onClick={calibrate}>{cal ? '↻ Recalibrate' : 'Calibrate'} at {refLabel}</button>
-          <p className="density-note rf-cal-note">{calMsg || (cal ? `Calibrated on ${cal.refIn} in at ${Math.round(cal.refYd)} yd · ±${Math.round(cal.relErr * 100)}%${cal.optical > 1.05 ? ` · at ${cal.optical.toFixed(1)}× optical` : ''}. Digital zoom doesn’t change it.` : 'Saved on this phone. A bigger or closer object calibrates tighter, so the Letter sheet beats an 18 in target at 100 yd. Measure the distance with a tape.')}</p>
-        </> : <>
-          <p className="rf-step">Pick the target, then drag A and B onto its two edges. The distance shows on the picture.</p>
-          <label className="rf-field"><span>TARGET</span><select aria-label="Target size" value={target.id} onChange={(event) => updatePrefs({ target: event.target.value })}>{RANGE_TARGETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
-          {target.id === 'custom' && <NumberInput label="Target size" value={prefs.customIn} unit="in" step={0.5} min={0.5} max={600} onChange={(v) => updatePrefs({ customIn: v })}/>}
-          {controls}
-          <button className="ha-lock rf-apply" disabled={!fix || !cal} onClick={() => fix && rf.applyRange(fix.rangeYd, fix.relErr, target.label)}>Apply to range</button>
-          <p className="density-note rf-cal-note">{fix ? `Lines span ${fix.mils.toFixed(2)} mil on a ${sizeIn} in target. ` : ''}{cal ? `Calibrated on ${cal.refIn} in at ${Math.round(cal.refYd)} yd · ±${Math.round(cal.relErr * 100)}%.` : ''}</p>
-        </>}
-      </div>
-    </>}
-  </div>;
-}
-
 function ShearAlert({ link }: { link: SensorLinkApi }) {
   if (!link.shear.shear) return null;
   return <section className="warning-panel" role="alert"><b>Wind shear</b><span>{fmt(link.shear.dropMph, 0)} mph collapse off a {fmt(link.shear.baselineMph, 0)} mph baseline with a {fmt(link.shear.pivotDeg, 0)}&deg; pivot in {fmt(link.shear.spanSec, 1)} s. Front boundary or microburst; hold your shot.</span></section>;
@@ -1233,7 +916,7 @@ function BulletPicker({ inputs, bullets, onPick, onSaveCustom, onImport, onExpor
   </section>;
 }
 
-function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, ha, rf, onMapOpen, mapNote, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; ha: HorizontalAngleApi; rf: RangefinderApi; onMapOpen: () => void; mapNote: string; onProfilesOpen: () => void }) {
+function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpticId, bulletProps, link, locationWeather, compass, ha, onMapOpen, mapNote, onProfilesOpen }: { view: View; inputs: BallisticInputs; setInputs: React.Dispatch<React.SetStateAction<BallisticInputs>>; solution: BallisticSolution; onSave: () => void; opticId: string; setOpticId: (id: string) => void; bulletProps: React.ComponentProps<typeof BulletPicker>; link: SensorLinkApi; locationWeather: LocationWeatherApi; compass: CompassApi; ha: HorizontalAngleApi; onMapOpen: () => void; mapNote: string; onProfilesOpen: () => void }) {
   const optic = OPTIC_PRESETS.find((preset) => preset.id === opticId) ?? OPTIC_PRESETS[0];
   const cycleOptic = () => { const idx = OPTIC_PRESETS.findIndex((p) => p.id === opticId); const next = OPTIC_PRESETS[(idx + 1) % OPTIC_PRESETS.length]; setOpticId(next.id); setMagnification(Math.round((next.minMag + next.maxMag) / 2)); };
   const profilePressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1253,7 +936,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
     // Everything behind the dialog becomes inert so a screen reader or Tab key cannot wander into it,
     // and focus goes back to whatever opened the dialog when it closes.
     const opener = document.activeElement as HTMLElement | null;
-    const background = [...document.querySelectorAll('main.app-shell > *')].filter((el) => !el.matches('.solution-full, .ha-overlay, .rf-overlay')) as HTMLElement[];
+    const background = [...document.querySelectorAll('main.app-shell > *')].filter((el) => !el.matches('.solution-full, .ha-overlay')) as HTMLElement[];
     background.forEach((el) => { el.inert = true; });
     document.querySelector<HTMLElement>('.sf-close')?.focus();
     return () => {
@@ -1376,7 +1059,6 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
 
   return <>
     <HorizontalAngleOverlay ha={ha}/>
-    <RangefinderOverlay rf={rf}/>
     {fullView && (
       <div className="solution-full" role="dialog" aria-label="Firing solution">
         <header className="sf-top">
@@ -1405,7 +1087,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
         <div className="sf-actions">
           <DimControl/>
           <div className="segmented" aria-label="Reticle mode"><button className={reticleMode === 'hold' ? 'selected' : ''} onClick={() => setReticleMode('hold')}>Hold</button><button className={reticleMode === 'dial' ? 'selected' : ''} onClick={() => setReticleMode('dial')}>Dial</button></div>
-          <button className="align-button" onClick={rf.open} disabled={rf.phase !== 'idle'} title="Measure range with the camera">Rangefinder</button><button className="align-button" onClick={onMapOpen}>Map range</button>{ha.phase === 'done' && ha.note && <span className="align-note" aria-live="polite">{ha.note}</span>}<button className="align-button" onClick={ha.open} disabled={ha.phase === 'starting' || ha.phase === 'live' || ha.phase === 'intro'}>{ha.phase === 'done' ? '✓ Horizontal Angle' : 'Horizontal Angle'}</button>
+          <button className="align-button" onClick={onMapOpen}>Map range</button>{ha.phase === 'done' && ha.note && <span className="align-note" aria-live="polite">{ha.note}</span>}<button className="align-button" onClick={ha.open} disabled={ha.phase === 'starting' || ha.phase === 'live' || ha.phase === 'intro'}>{ha.phase === 'done' ? '✓ Horizontal Angle' : 'Horizontal Angle'}</button>
         </div>
       </div>
     )}
@@ -1427,7 +1109,7 @@ function Workspace({ view, inputs, setInputs, solution, onSave, opticId, setOpti
     </section>
     <div className="workspace">
       <aside className="input-column">
-        <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Target distance <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><button className="secondary rf-open" onClick={rf.open} disabled={rf.phase !== 'idle'} title="Bracket a target of known size on the camera picture to read its range">Measure range with camera</button>{rf.result && <p className="density-note" aria-live="polite">{rf.result}</p>}<button className="secondary rf-open" onClick={onMapOpen}>Estimate range from a map</button>{mapNote && <p className="density-note" aria-live="polite">{mapNote}</p>}<div className="field-grid"><NumberInput label="Target angle" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/></div></section>
+        <section className="panel"><div className="panel-label">TARGET <span className="fresh">MAX 1.1 MI</span></div><label className="range-label">Target distance <span><b>{inputs.rangeYd}</b> yd</span></label><input aria-label="Target range in yards" type="range" min="100" max={MAX_RANGE_YD} step="1" value={inputs.rangeYd} onChange={(event) => set('rangeYd', Number(event.target.value))}/><div className="range-conversion">{fmt(inputs.rangeYd / 1760, 2)} mi · {fmt(inputs.rangeYd * .9144)} m</div><button className="secondary rf-open" onClick={onMapOpen}>Estimate range from a map</button>{mapNote && <p className="density-note" aria-live="polite">{mapNote}</p>}<div className="field-grid"><NumberInput label="Target angle" value={inputs.inclineDeg} unit="deg" min={-60} max={60} onChange={(v) => set('inclineDeg', v)}/></div></section>
         <section className="panel"><div className="panel-label">ENVIRONMENT <span className={locationWeather.source ? 'verified' : 'fresh'}>{locationWeather.source === 'gps+weather' ? 'GPS + WEATHER' : locationWeather.source === 'gps-only' ? 'GPS' : 'MANUAL'}</span></div><button className="secondary" style={{width:'100%',marginBottom:10}} onClick={locationWeather.refresh} disabled={locationWeather.status === 'locating' || locationWeather.status === 'fetching'}>{locationWeather.status === 'locating' ? 'Locating…' : locationWeather.status === 'fetching' ? 'Fetching weather…' : '↓ Fill from GPS & weather'}</button><div className="field-grid environment-fields"><NumberInput label="Altitude" value={inputs.altitudeFt} unit="ft" min={-1400} max={30000} onChange={(v) => set('altitudeFt', v)}/><NumberInput label="Pressure" value={inputs.stationPressureInHg} unit="inHg" step={0.01} min={10} max={35} onChange={(v) => set('stationPressureInHg', v)}/><NumberInput label="Air temperature" value={inputs.temperatureF} unit="°F" min={-60} max={140} onChange={(v) => set('temperatureF', v)}/><NumberInput label="Humidity" value={inputs.humidityPct} unit="%" min={0} max={100} onChange={(v) => set('humidityPct', v)}/></div><div className="setting-row"><span>Pressure reading</span><div className="mini-buttons"><button className={inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', true)}>Station</button><button className={!inputs.pressureIsStation ? 'selected' : ''} onClick={() => setFlag('pressureIsStation', false)}>Sea-level</button></div></div><p className="density-note">Air density: {fmt(solution.densityRatio * 100, 1)}% of ICAO sea-level reference · station {fmt(solution.stationPressureInHg, 2)} inHg · Mach 1 at {fmt(solution.speedOfSoundFps)} fps{inputs.pressureIsStation ? '' : ' · derived from altitude'}</p>{locationWeather.note && <p className="density-note">{locationWeather.note}</p>}</section>
         <section className="panel"><div className="panel-label">POSITION <span className="fresh">CORIOLIS</span></div><div className="field-grid"><NumberInput label="Latitude" value={inputs.latitudeDeg} unit="deg N" min={-90} max={90} onChange={(v) => set('latitudeDeg', v)}/><NumberInput label="Direction (azimuth)" value={inputs.azimuthDeg} unit="deg from N" min={0} max={360} onChange={(v) => set('azimuthDeg', v)}/></div>
           {compass.status === 'active'
@@ -1667,7 +1349,6 @@ export default function Home() {
   const locationWeather = useLocationWeather((patch) => setInputs((current) => ({ ...current, ...patch })));
   const compass = useCompass((heading) => setInputs((current) => ({ ...current, azimuthDeg: heading })));
   const ha = useHorizontalAngle((patch) => setInputs((current) => ({ ...current, ...patch })));
-  const rf = useRangefinder((rangeYd) => setInputs((current) => ({ ...current, rangeYd })));
   const [mapOpen, setMapOpen] = useState(false);
   const [mapApplied, setMapApplied] = useState({ note: '', rangeYd: 0 });
   // The note goes away once the distance is changed by any other means.
@@ -1700,7 +1381,7 @@ export default function Home() {
     <header className="topbar"><button className="brand" onClick={() => setView('solver')} aria-label="Open Odin solver"><OdinMark size={34}/><span>ODIN</span><small>Ballistics Lab</small></button><nav aria-label="Primary navigation">{(['solver','setup','card','profiles','sessions'] as View[]).map((item) => <button key={item} className={view === item ? 'nav-active' : ''} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><DimControl/><button className="backup-button theme-toggle" onClick={cycleTheme} title="Cycle display theme">{themeLabel}</button><button className="backup-button data-toggle" onClick={() => setView('backup')}>Backup &amp; restore</button><div className="top-actions"><span className="sync-dot"/> Offline ready <span className="unit-chip">IMPERIAL</span></div></header>
     {storageIssue && <div className="storage-notice" role="alert">{storageIssue}<button className="secondary" onClick={() => setView('backup')}>Backup &amp; restore</button></div>}
     {!storageReady ? <p className="storage-loading" role="status">Loading your saved workspace…</p> : <>
-    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} ha={ha} rf={rf} onMapOpen={() => setMapOpen(true)} mapNote={mapNote} onProfilesOpen={() => setView('profiles')}/>}
+    {(view === 'solver' || view === 'setup' || view === 'card') && <Workspace view={view} inputs={inputs} setInputs={setInputs} solution={solution} onSave={saveSession} opticId={opticId} setOpticId={setOpticId} bulletProps={{ inputs, bullets, onPick: pickBullet, onSaveCustom: saveCustomBullet, onImport: importBullets, onExport: exportBullets }} link={link} locationWeather={locationWeather} compass={compass} ha={ha} onMapOpen={() => setMapOpen(true)} mapNote={mapNote} onProfilesOpen={() => setView('profiles')}/>}
     {view === 'profiles' && <Profiles inputs={inputs} profiles={allProfiles} onApply={applyProfile} onSaveCurrent={saveCurrentProfile} onDelete={deleteProfile}/>}
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])} current={workspace} onSave={saveSession}/>}
     {view === 'backup' && <BackupManager current={workspace} defaults={defaultInputs} opticIds={OPTIC_PRESETS.map((optic) => optic.id)} recovery={recovery} onDownload={downloadBackup} onRestore={restoreBackup}/>}

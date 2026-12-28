@@ -26,10 +26,7 @@ Ballistics PWA. Next.js 16 static export. Runs on iPhone, iPad and iMac, offline
   - Workspace: "View solution" opens the full-screen `.solution-full` overlay (reticle, hold values, grid, Hold/Dial toggle, Horizontal Angle). Esc closes it. Double-tap the reticle to cycle optics.
 - `app/lib/ballistics.ts`: solver. `BallisticInputs.windFromDeg` is the meteorological wind bearing. `clockFromBearing(windFromDeg, azimuthDeg)` gives the clock position.
 - `app/globals.css`: themes (Day/Night/Scope via `[data-theme]`), Horizontal Angle styles (`.align-button`, `.ha-*`, `.align-note`), full-screen solution styles.
-- Camera rangefinder: `app/lib/rangefinder.ts` (pure math, tested by `npm run check:rangefinder`), `useRangefinder` + `RangefinderOverlay` in `app/page.tsx`, `.rf-*` styles. Opened from the Target panel ("Measure range with camera") or the full view ("Rangefinder"). Two steps: "1 · Calibrate" (reference object presets/size/distance, one Calibrate button) and "2 · Measure" (target picker, Apply; disabled until calibrated). The range is pinned on the camera picture (`.rf-hud`) with a step hint (`.rf-hint`). Two draggable lines bracket a target of known size; range = size x 1000 / (36 x mils). Freeze holds a still. Apply writes `rangeYd` (held to 100 yd..max).
-  - Calibration: the camera's focal length is not exposed to a web page, so one tap of "Calibrate at <reference>" (default 18 in at 100 yd; presets for a Letter sheet at 5 yd and 18 in at 100 yd, size/distance editable, ft/m allowed) solves it and stores `fNorm` = focal px / video long side / optical zoom in `localStorage` key `odin:rangefinder` with the reference and its uncertainty. It is per phone, not per rifle, so it is deliberately not part of a rifle profile (ODIN has no barrel-length field either). Digital zoom does not enter it; only hardware zoom does. Apply stays disabled until calibrated.
-  - Accuracy is limited by source pixels, not screen pixels: roughly 3 px per mil at 1x on a 4K stream. The readout always shows the ±% from edge placement, the target-size tolerance (game sizes ±12-15%) and the calibration. 18 in at 100 yd is only 5 mil, so a larger or closer reference calibrates tighter.
-  - Permissions share `odin:permissions`; the rangefinder records camera only and leaves motion/location as `unset`, so Horizontal Angle still shows its explainer on first use.
+- Map range: `app/map-range.tsx`, math in `app/lib/map-range.ts` (`npm run check:map`). The camera stadiametric rangefinder was removed at Lane's request.
 - `public/`: `sw.js`, `manifest.webmanifest` (relative paths), `bullets.json` (network-first in the SW).
 
 ## Platform gotchas
@@ -39,7 +36,6 @@ Ballistics PWA. Next.js 16 static export. Runs on iPhone, iPad and iMac, offline
 - Safari on iOS does not expose camera hardware zoom to web pages, so 8× there is a digital crop (labelled "8× DIGITAL"). Chrome on Android uses hardware zoom where the camera reports it. No telephoto lens switch yet: re-opening the camera could trigger a second iOS prompt.
 - iOS compass heading is `webkitCompassHeading`. Non-iOS fallback is `deviceorientationabsolute` with `(360 - alpha) % 360`.
 - Geolocation needs HTTPS or localhost.
-- Not verified on a real iPhone yet: rangefinder focal calibration, real-lens distortion, whether iOS Safari serves 4K to `getUserMedia` (the math is resolution-independent, but accuracy is not).
 - An installed PWA picks up a new build when opened online. The "Reload" banner only appears if a new SW installs while the app is open.
 - macOS BSD `sed -i` fails without a backup suffix. Use python for edits.
 
