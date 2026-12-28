@@ -625,6 +625,7 @@ function useHorizontalAngle(onApply: (patch: Partial<BallisticInputs>) => void) 
   useEffect(() => { applyRef.current = onApply; });
   const streamRef = useRef<MediaStream | null>(null);
   const runRef = useRef(0); // bumped on every start and close so a slow start can't outlive a close
+  const angleOnlyRef = useRef(false); // set when the map has already supplied distance and direction
   const samplesRef = useRef<{ heading: Sample[]; beta: Sample[]; gamma: Sample[]; events: number }>({ heading: [], beta: [], gamma: [], events: 0 });
   const listenerRef = useRef<((event: DeviceOrientationEvent) => void) | null>(null);
 
@@ -713,12 +714,17 @@ function useHorizontalAngle(onApply: (patch: Partial<BallisticInputs>) => void) 
     setPhase('live');
   }, [startSampling, stopSampling]);
 
-  const open = useCallback(() => {
+  const start = useCallback((angleOnly: boolean) => {
     if (phase === 'starting' || phase === 'live' || phase === 'intro') return;
+    angleOnlyRef.current = angleOnly;
     const perms = readPerms();
     if (perms === null || perms.motion === 'unset' || perms.location === 'unset') { setNote(''); setPhase('intro'); return; } // first use: explain once, then ask
     void begin();
   }, [phase, begin]);
+  const open = useCallback(() => start(false), [start]);
+  /** Reads the uphill or downhill angle and nothing else, so map distance and direction survive. */
+  const openAngle = useCallback(() => start(true), [start]);
+  const retry = useCallback(() => start(angleOnlyRef.current), [start]);
 
   const close = useCallback(() => { shutdown(); setPhase('idle'); }, [shutdown]);
 
@@ -737,6 +743,11 @@ function useHorizontalAngle(onApply: (patch: Partial<BallisticInputs>) => void) 
     const events = s.events;
     shutdown();
     setPhase('done');
+    if (angleOnlyRef.current) {
+      if (incline !== null) applyRef.current({ inclineDeg: incline });
+      setNote(incline !== null ? `Camera angle ${incline}° · distance and direction unchanged` : 'No angle read · angle unchanged');
+      return;
+    }
     const headingNote = azimuth !== null
       ? `Azimuth ${azimuth}° (${heading.length} compass samples)`
       : events === 0
@@ -771,7 +782,7 @@ function useHorizontalAngle(onApply: (patch: Partial<BallisticInputs>) => void) 
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [phase, stopCamera, shutdown]);
 
-  return { open, begin, close, lock, peek, phase, note, perms, stream, zoom };
+  return { open, openAngle, retry, begin, close, lock, peek, phase, note, perms, stream, zoom };
 }
 type HorizontalAngleApi = ReturnType<typeof useHorizontalAngle>;
 
@@ -807,7 +818,7 @@ function HorizontalAngleOverlay({ ha }: { ha: HorizontalAngleApi }) {
       <ul><li><b>Camera</b> — the round 8× view</li><li><b>Motion &amp; orientation</b> — compass azimuth and incline</li><li><b>Location</b> — GPS, altitude and local weather</li></ul>
       <button className="ha-lock" onClick={() => void ha.begin()}>Continue</button>
     </div>}
-    {phase === 'error' && <div className="ha-card"><h2>Can’t open the camera</h2><p>{ha.note}</p><button className="ha-lock" onClick={ha.open}>Try again</button></div>}
+    {phase === 'error' && <div className="ha-card"><h2>Can’t open the camera</h2><p>{ha.note}</p><button className="ha-lock" onClick={ha.retry}>Try again</button></div>}
     {active && <>
       <div className="ha-lens" style={{ ['--ha-zoom' as string]: ha.zoom.digital }}>
         <video ref={videoRef} playsInline muted autoPlay aria-label="Rear camera view"/>
@@ -1694,7 +1705,7 @@ export default function Home() {
     {view === 'sessions' && <Sessions sessions={sessions} onLoad={loadSession} onClear={() => persistSessions([])} current={workspace} onSave={saveSession}/>}
     {view === 'backup' && <BackupManager current={workspace} defaults={defaultInputs} opticIds={OPTIC_PRESETS.map((optic) => optic.id)} recovery={recovery} onDownload={downloadBackup} onRestore={restoreBackup}/>}
     </>}
-    {mapOpen && <MapRange onClose={() => setMapOpen(false)} onApply={(patch, note) => { setInputs((current) => ({ ...current, ...patch })); setMapApplied({ note, rangeYd: patch.rangeYd }); setMapOpen(false); flash(note); }}/>}
+    {mapOpen && <MapRange onClose={() => setMapOpen(false)} onApply={(patch, note, aim) => { setInputs((current) => ({ ...current, ...patch })); setMapApplied({ note, rangeYd: patch.rangeYd }); setMapOpen(false); if (aim) ha.openAngle(); else flash(note); }}/>}
     <footer><span>ODIN Engine · build {process.env.NEXT_PUBLIC_BUILD_STAMP ?? 'dev'}{link.live ? ' · sensor link live' : ''}</span><span>Model and inputs are always visible. No hidden corrections.</span></footer>
     {updateReady && <div className="toast update-toast" role="status">A newer build is installed. <button onClick={() => window.location.reload()}>Reload</button></div>}{toast && <div className="toast" role="status">✓ {toast}</div>}
   </main>;
