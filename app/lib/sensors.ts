@@ -169,6 +169,47 @@ export function detectWindShear(samples: SensorReading[], options: ShearOptions 
 /** Keeps the rolling buffer bounded in both age and count. */
 export function trimSamples(samples: SensorReading[], keepSec = 120, keepCount = 400): SensorReading[] {
   if (!samples.length) return samples;
-  const newest = samples[samples.length - 1].atSec;
-  return samples.filter((s) => newest - s.atSec <= keepSec).slice(-keepCount);
+  // Payloads can arrive out of order, so "newest" is the largest timestamp, not the last element.
+  const newest = samples.reduce((max, s) => Math.max(max, s.atSec), -Infinity);
+  return samples.filter((s) => newest - s.atSec <= keepSec).sort((a, b) => a.atSec - b.atSec).slice(-keepCount);
+}
+
+/** Circular mean of compass bearings in degrees, 0–359. Null for an empty list. */
+export function circularMeanDeg(bearings: number[]): number | null {
+  const finite = bearings.filter((b) => Number.isFinite(b));
+  if (!finite.length) return null;
+  const rad = Math.PI / 180;
+  const x = finite.reduce((sum, d) => sum + Math.cos(d * rad), 0);
+  const y = finite.reduce((sum, d) => sum + Math.sin(d * rad), 0);
+  return Math.round((Math.atan2(y, x) / rad + 360) % 360) % 360;
+}
+
+/**
+ * Elevation angle of the line of sight for a phone held upright with its camera toward the target.
+ * In ZXY Euler terms the camera axis (0,0,-1) has earth-frame vertical component
+ * -cos(beta)*cos(gamma). Upright reads 0, tilted up reads positive. Returns null within ~18
+ * degrees of straight up or down: the phone is flat, not aimed, so don't guess.
+ */
+export function inclineFromTilt(betaDeg: number, gammaDeg: number): number | null {
+  if (!Number.isFinite(betaDeg) || !Number.isFinite(gammaDeg)) return null;
+  const rad = Math.PI / 180;
+  const vertical = -Math.cos(betaDeg * rad) * Math.cos(gammaDeg * rad);
+  if (Math.abs(vertical) > 0.95) return null;
+  return Math.max(-60, Math.min(60, Math.round(Math.asin(vertical) / rad)));
+}
+
+/** Compass heading from a DeviceOrientationEvent: iOS webkitCompassHeading, else absolute alpha. */
+export function headingFromOrientation(event: { alpha?: number | null; absolute?: boolean; webkitCompassHeading?: number }): number | null {
+  if (typeof event.webkitCompassHeading === 'number' && Number.isFinite(event.webkitCompassHeading)) return event.webkitCompassHeading;
+  if (event.absolute && typeof event.alpha === 'number' && Number.isFinite(event.alpha)) return (360 - event.alpha) % 360;
+  return null;
+}
+
+/**
+ * How much digital zoom is still needed to reach `target` magnification when the camera is
+ * already at `hardwareZoom` of its own range starting at `hardwareMin`. Never below 1.
+ */
+export function digitalZoomNeeded(target: number, hardwareZoom: number | null, hardwareMin = 1): number {
+  const optical = hardwareZoom !== null && hardwareZoom > 0 && hardwareMin > 0 ? hardwareZoom / hardwareMin : 1;
+  return Math.max(1, target / optical);
 }

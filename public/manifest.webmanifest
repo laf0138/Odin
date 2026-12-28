@@ -2,25 +2,25 @@
   "name": "ODIN Ballistics Lab",
   "short_name": "ODIN",
   "description": "A transparent, local-first exterior ballistics workspace.",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
   "background_color": "#08130f",
   "theme_color": "#10241f",
   "icons": [
     {
-      "src": "/icon-192.png",
+      "src": "icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png",
+      "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/apple-touch-icon.png",
+      "src": "apple-touch-icon.png",
       "sizes": "180x180",
       "type": "image/png",
       "purpose": "any"

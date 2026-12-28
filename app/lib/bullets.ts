@@ -75,5 +75,5 @@ export function manufacturersOf(bullets: Bullet[]): string[] {
 
 /** Bullets are grouped by bore, so a .264 rifle is not offered .308 projectiles. */
 export function matchesCaliber(bullet: Bullet, diameterIn: number) {
-  return Math.abs(bullet.diameterIn - diameterIn) < 0.005;
+  return Math.abs(bullet.diameterIn - diameterIn) < 0.003;
 }
