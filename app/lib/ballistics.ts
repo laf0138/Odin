@@ -458,7 +458,7 @@ export function calculateBallistics(rawInputs: BallisticInputs): BallisticSoluti
   if (inputs.latitudeDeg === 0 && inputs.azimuthDeg === 0) confidenceNotes.push('Coriolis inactive: latitude and azimuth unset');
   if (inputs.powderSensitivityFpsPerF === 0) confidenceNotes.push('Powder temperature sensitivity not characterised');
   if (inputs.muzzleVelocitySdFps === 0) confidenceNotes.push('Velocity spread not characterised');
-  else if (Math.abs(muzzleVelocityFps - inputs.muzzleVelocityFps) >= 15) warnings.push(`Powder at ${powderTempF.toFixed(0)}°F shifts muzzle velocity to ${muzzleVelocityFps.toFixed(0)} fps from the ${inputs.muzzleVelocityRefTempF.toFixed(0)}°F reference.`);
+  if (Math.abs(muzzleVelocityFps - inputs.muzzleVelocityFps) >= 15) warnings.push(`Powder at ${powderTempF.toFixed(0)}°F shifts muzzle velocity to ${muzzleVelocityFps.toFixed(0)} fps from the ${inputs.muzzleVelocityRefTempF.toFixed(0)}°F reference.`);
   if (inputs.zeroAtmosphereTracksCurrent) confidenceNotes.push('Zero assumed established in today\'s conditions');
 
   return {
