@@ -11,7 +11,7 @@ const MAX_Z = 18;
 type Spot = LatLon & { errM: number };
 type View = LatLon & { zoom: number };
 
-export function MapRange({ onClose, onApply }: { onClose: () => void; onApply: (patch: MapRangePatch, summary: string) => void }) {
+export function MapRange({ onClose, onApply }: { onClose: () => void; onApply: (patch: MapRangePatch, summary: string, aimCamera: boolean) => void }) {
   const [me, setMe] = useState<Spot | null>(null);
   const [target, setTarget] = useState<Spot | null>(null);
   const [view, setView] = useState<View | null>(null);
@@ -74,6 +74,15 @@ export function MapRange({ onClose, onApply }: { onClose: () => void; onApply: (
   const waiting = Boolean(key) && heights?.key !== key;
   const result: Estimate | null = me && target ? estimate(me, target, me.errM, target.errM, heights?.key === key ? heights.value : null) : null;
   const usable = result !== null && result.rangeYd >= 100 && result.rangeYd <= MAX_RANGE_YD;
+
+  const apply = (aimCamera: boolean) => {
+    if (!result) return;
+    onApply(
+      { rangeYd: result.rangeYd, azimuthDeg: result.bearingDeg, ...(result.inclineDeg !== null ? { inclineDeg: Math.max(-60, Math.min(60, result.inclineDeg)) } : {}) },
+      `Map estimate: ${result.rangeYd} yd ± ${result.rangeErrYd} yd${result.inclineDeg === null && !aimCamera ? ' (uphill/downhill not updated)' : ''}`,
+      aimCamera,
+    );
+  };
 
   const zoomBy = (delta: number) => setView((v) => v && { ...v, zoom: Math.max(MIN_Z, Math.min(MAX_Z, v.zoom + delta)) });
   const panBy = (dx: number, dy: number) => setView((v) => {
@@ -184,12 +193,10 @@ export function MapRange({ onClose, onApply }: { onClose: () => void; onApply: (
           : waiting ? 'Checking uphill/downhill…' : 'Uphill/downhill not available (needs signal). Yours is left unchanged.'}</p>
         {!usable && <p>ODIN only solves from 100 to {MAX_RANGE_YD} yd.</p>}
       </> : <p>{movingMe ? 'Tap the map where you are standing.' : 'Drag to move, pinch or use + and − to zoom, then tap your target.'}</p>}
-      <p className="mr-hint">A rough guess, not a laser reading. Zoom in before tapping to tighten it.</p>
+      <p className="mr-hint">A rough guess, not a laser reading. Zoom in before tapping to tighten it. The map angle is to the ground, not the top of a building; aim the camera for that.</p>
       <div className="mr-group">
-        <button className="primary" disabled={!usable || waiting} onClick={() => result && onApply(
-          { rangeYd: result.rangeYd, azimuthDeg: result.bearingDeg, ...(result.inclineDeg !== null ? { inclineDeg: Math.max(-60, Math.min(60, result.inclineDeg)) } : {}) },
-          `Map estimate: ${result.rangeYd} yd ± ${result.rangeErrYd} yd${result.inclineDeg === null ? ' (uphill/downhill not updated)' : ''}`,
-        )}>Use these numbers</button>
+        <button className="primary" disabled={!usable} onClick={() => apply(true)}>Use, then aim camera for angle</button>
+        <button className="secondary" disabled={!usable || waiting} onClick={() => apply(false)}>Use map numbers only</button>
         <button className="secondary" disabled={!me || saveNote.startsWith('Saving')} onClick={() => void saveArea()}>Save this area for no signal</button>
       </div>
       {saveNote && <p>{saveNote}</p>}
